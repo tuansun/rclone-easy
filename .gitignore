@@ -1,0 +1,25 @@
+# Build output (distributed via GitHub Releases)
+dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Portable user data & runtime files (contains local paths & run history)
+rclone-easy.json
+rclone-easy.json.tmp
+*.lock
+
+# Logs & temp files
+*.tmp
+*.log
+
+# OS / IDE junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

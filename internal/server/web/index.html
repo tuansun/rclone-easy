@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rclone Easy — Đồng bộ mã hóa Google Drive</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230067c0'%3E%3Cpath d='M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z'/%3E%3Cpath d='M10 14.5l-2-2 1.4-1.4.6.6 3.6-3.6L15 9.5l-5 5z' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar điều hướng kiểu Windows 11 Fluent -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">Rclone Easy</div>
+          <div class="brand-sub">v0.1 · Đồng bộ mã hóa Win 11</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Điều hướng chính">
+        <button class="nav-item active" data-tab="groups" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          <span>Đồng bộ nhiều thư mục</span>
+          <span class="nav-badge" id="badge-groups">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="single" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+          <span>Tác vụ đơn lẻ</span>
+          <span class="nav-badge" id="badge-presets">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="history" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <polyline points="12 6 12 12 16 14"/>
+          </svg>
+          <span>Lịch sử chạy</span>
+          <span class="nav-badge" id="badge-history">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="settings" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span>Cài đặt &amp; Remote</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="rc-status-pill" title="Trạng thái rclone">
+          <span class="dot"></span>
+          <span id="rc-status-text">Đang kiểm tra rclone...</span>
+        </div>
+
+        <button class="json-pill" id="btn-reveal-sidebar" type="button" title="Mở vị trí file rclone-easy.json">
+          <span>rclone-easy.json</span>
+          <span class="mini-tag">Portable</span>
+        </button>
+
+        <div class="footer-actions">
+          <button class="btn-icon-text" id="btn-theme-toggle" type="button" title="Đổi giao diện Sáng / Tối">
+            <span id="theme-label">Sáng / Tối</span>
+          </button>
+          <button class="btn-icon-text danger-text" id="btn-quit" type="button" title="Đóng ứng dụng">
+            Thoát
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Nội dung chính -->
+    <main class="main-content">
+      <!-- TAB 1: Đồng bộ nhiều thư mục vào 1 thư mục mã hóa trên Google Drive -->
+      <section class="tab-panel active" id="tab-groups">
+        <header class="page-header">
+          <div>
+            <h1>Đồng bộ nhiều thư mục &rarr; Google Drive mã hóa</h1>
+            <p class="subtitle">Gom nhiều thư mục trên máy tính vào cùng 1 thư mục mã hóa (<code>crypt</code>), tự tách thư mục con để tránh đè/xóa nhầm.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btn-new-group" type="button">+ Bộ mới</button>
+            <button class="btn btn-secondary" id="btn-save-group" type="button">Lưu bộ</button>
+            <button class="btn btn-ghost danger-text" id="btn-delete-group" type="button" style="display:none">Xóa bộ</button>
+          </div>
+        </header>
+
+        <!-- Thanh chọn nhanh bộ đồng bộ đã lưu -->
+        <div class="card compact-card">
+          <div class="group-bar">
+            <div class="field inline-field grow">
+              <label for="group-select">Bộ đồng bộ đã lưu</label>
+              <select id="group-select">
+                <option value="">-- Bộ mới chưa lưu --</option>
+              </select>
+            </div>
+            <div class="field inline-field grow">
+              <label for="group-name">Tên bộ đồng bộ</label>
+              <input id="group-name" type="text" placeholder="Ví dụ: Sao lưu PC cá nhân">
+            </div>
+            <label class="toggle-chip" title="Ghim bộ này lên đầu danh sách">
+              <input id="group-pinned" type="checkbox">
+              <span>Ghim</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Card 1: Đích mã hóa & Chế độ -->
+        <div class="card">
+          <div class="card-head">
+            <h2>1. Đích mã hóa trên Google Drive &amp; Chế độ</h2>
+            <button class="btn btn-sm btn-accent-soft" id="btn-open-crypt-wizard" type="button">+ Tạo Remote mã hóa</button>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="group-remote">Remote đích <span id="group-remote-badge" class="pill pill-muted">Chưa chọn</span></label>
+              <div class="input-group">
+                <select id="group-remote"></select>
+                <button class="btn btn-secondary" id="btn-refresh-remotes" type="button" title="Làm mới danh sách remote">Làm mới</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="group-basepath">Thư mục gốc trên đích mã hóa <span class="hint-inline">(có thể để trống)</span></label>
+              <div class="input-group">
+                <input id="group-basepath" type="text" placeholder="Ví dụ: PC_Backup hoặc để trống">
+                <button class="btn btn-secondary" id="btn-browse-group-remote" type="button">Duyệt Cloud</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="alert alert-warning" id="crypt-warning-banner" style="display:none">
+            <strong>Cảnh báo bảo mật:</strong> Remote bạn chọn <b>không phải loại mã hóa (<code>crypt</code>)</b>. Dữ liệu tải lên sẽ lưu ở dạng thường trên Google Drive. Hãy chọn remote có nhãn <code>crypt</code> hoặc bấm <b>+ Tạo Remote mã hóa</b>.
+          </div>
+
+          <div class="mode-grid" id="group-mode-grid">
+            <button class="mode-card" data-mode="copy" type="button">
+              <div class="mode-title">Tải lên an toàn <span class="code-tag">copy</span></div>
+              <div class="mode-desc">Chép file mới/đổi lên Drive mã hóa. Không bao giờ xóa file cũ trên Drive.</div>
+            </button>
+            <button class="mode-card active" data-mode="sync" type="button">
+              <div class="mode-title">Đồng bộ gương <span class="code-tag">sync</span></div>
+              <div class="mode-desc">Drive giống hệt máy tính. File cũ/bị xóa tự lưu an toàn vào <code>_Archive</code>.</div>
+            </button>
+            <button class="mode-card" data-mode="bisync" type="button">
+              <div class="mode-title">Đồng bộ 2 chiều <span class="code-tag">bisync</span></div>
+              <div class="mode-desc">Cập nhật qua lại Máy &harr; Drive mã hóa (cần cờ <code>--resync</code> lần đầu).</div>
+            </button>
+            <button class="mode-card" data-mode="restore" type="button">
+              <div class="mode-title">Khôi phục về máy <span class="code-tag">restore</span></div>
+              <div class="mode-desc">Tải &amp; giải mã dữ liệu từ Drive mã hóa về lại đúng thư mục local.</div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Card 2: Danh sách nhiều thư mục local -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>2. Danh sách thư mục Local</h2>
+              <span class="hint-inline">Mỗi thư mục local tự động gắn vào một thư mục con riêng bên trong đích mã hóa.</span>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btn-add-folder-pick" type="button">+ Thêm thư mục từ máy tính</button>
+              <button class="btn btn-secondary" id="btn-add-folder-empty" type="button">+ Thêm dòng trống</button>
+            </div>
+          </div>
+
+          <div class="alert alert-danger" id="group-collision-banner" style="display:none"></div>
+
+          <div class="table-wrap">
+            <table class="folder-table">
+              <thead>
+                <tr>
+                  <th style="width:42px; text-align:center"><input type="checkbox" id="chk-all-folders" title="Bật/tắt tất cả"></th>
+                  <th>Thư mục trên máy tính (Local)</th>
+                  <th style="width:190px">Thư mục con trên Drive</th>
+                  <th style="width:105px">Trạng thái</th>
+                  <th style="width:155px; text-align:right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="group-folders-tbody"></tbody>
+            </table>
+          </div>
+          <div class="empty-inline" id="group-folders-empty">
+            Chưa có thư mục nào. Bấm <b>+ Thêm thư mục từ máy tính</b> để bắt đầu thêm nhiều thư mục cần đồng bộ.
+          </div>
+        </div>
+
+        <!-- Card 3: Tùy chọn an toàn & nâng cao -->
+        <div class="card">
+          <div class="card-head">
+            <h2>3. Tùy chọn an toàn &amp; Nâng cao</h2>
+            <button class="btn btn-ghost btn-sm" id="btn-toggle-group-adv" type="button">Hiện nâng cao</button>
+          </div>
+
+          <div class="check-grid">
+            <label class="check-item">
+              <input type="checkbox" id="grp-guard-empty" checked>
+              <span><strong>Chặn Sync khi thư mục local rỗng</strong><small>Bảo vệ dữ liệu Drive nếu ổ rời chưa cắm hoặc xóa nhầm thư mục</small></span>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" id="grp-backup-deleted" checked>
+              <span><strong>Giữ bản cũ/bị xóa vào <code>_Archive</code></strong><small>Khi dùng <code>sync</code>, rclone chuyển file cũ vào thư mục lưu trữ mã hóa</small></span>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" id="grp-fast-list" checked>
+              <span><strong>Tăng tốc Google Drive (<code>--fast-list</code>)</strong><small>Giảm số lượt gọi API, quét nhanh hơn khi có nhiều file</small></span>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" id="grp-update-only">
+              <span><strong>Bỏ qua file mới hơn ở đích (<code>--update</code>)</strong><small>Tránh ghi đè file có ngày sửa đổi mới hơn</small></span>
+            </label>
+          </div>
+
+          <div class="advanced-panel" id="group-adv-panel" style="display:none">
+            <div class="grid-3">
+              <div class="field">
+                <label for="grp-transfers">Số luồng tải (transfers)</label>
+                <input id="grp-transfers" type="number" min="1" max="64" value="4">
+              </div>
+              <div class="field">
+                <label for="grp-checkers">Số luồng quét (checkers)</label>
+                <input id="grp-checkers" type="number" min="1" max="64" value="8">
+              </div>
+              <div class="field">
+                <label for="grp-bwlimit">Giới hạn băng thông</label>
+                <input id="grp-bwlimit" type="text" placeholder="Ví dụ: 10M hoặc để trống">
+              </div>
+            </div>
+
+            <div class="check-grid mt-sm">
+              <label class="check-item compact">
+                <input type="checkbox" id="grp-skip-existing">
+                <span>Bỏ qua file đã tồn tại (<code>--ignore-existing</code>)</span>
+              </label>
+              <label class="check-item compact">
+                <input type="checkbox" id="grp-checksum">
+                <span>Kiểm tra bằng checksum</span>
+              </label>
+              <label class="check-item compact">
+                <input type="checkbox" id="grp-stop-on-error">
+                <span>Dừng cả nhóm nếu 1 thư mục lỗi</span>
+              </label>
+              <label class="check-item compact">
+                <input type="checkbox" id="grp-resync">
+                <span>Chạy <code>--resync</code> (dành cho <code>bisync</code> lần đầu)</span>
+              </label>
+            </div>
+
+            <div class="field mt-sm">
+              <label for="grp-excludes">Bỏ qua file/thư mục (mỗi dòng 1 mẫu)</label>
+              <div class="chip-row" data-target="grp-excludes">
+                <button class="chip" type="button" data-val="*.tmp">*.tmp</button>
+                <button class="chip" type="button" data-val="Thumbs.db">Thumbs.db</button>
+                <button class="chip" type="button" data-val="desktop.ini">desktop.ini</button>
+                <button class="chip" type="button" data-val="$RECYCLE.BIN/**">$RECYCLE.BIN/**</button>
+                <button class="chip" type="button" data-val="System Volume Information/**">System Volume Information/**</button>
+                <button class="chip" type="button" data-val="node_modules/**">node_modules/**</button>
+                <button class="chip" type="button" data-val=".git/**">.git/**</button>
+              </div>
+              <textarea id="grp-excludes" rows="3" placeholder="*.tmp&#10;Thumbs.db"></textarea>
+            </div>
+
+            <div class="grid-2 mt-sm">
+              <div class="field">
+                <label for="grp-includes">Chỉ lấy mẫu (include — tùy chọn)</label>
+                <textarea id="grp-includes" rows="2" placeholder="Để trống nếu lấy tất cả"></textarea>
+              </div>
+              <div class="field">
+                <label for="grp-extra">Cờ bổ sung (extra flags)</label>
+                <input id="grp-extra" type="text" placeholder="Ví dụ: --drive-chunk-size 64M">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Preview lệnh & Thanh hành động -->
+        <div class="card preview-card">
+          <div class="card-head">
+            <h2>Xem trước lệnh rclone sẽ chạy</h2>
+            <button class="btn btn-secondary btn-sm" id="btn-copy-group-cmd" type="button">Copy tất cả lệnh</button>
+          </div>
+          <pre class="cmd-preview" id="group-cmd-preview">Thêm ít nhất 1 thư mục local để xem trước lệnh...</pre>
+
+          <div class="action-bar">
+            <div class="action-note" id="group-summary-note">Khuyến nghị luôn bấm <strong>Chạy thử (Dry-run)</strong> trước khi chạy thật lần đầu.</div>
+            <div class="btn-row">
+              <button class="btn btn-secondary btn-lg" id="btn-group-dryrun" type="button">Chạy thử toàn bộ (Dry-run)</button>
+              <button class="btn btn-primary btn-lg" id="btn-group-run" type="button">Đồng bộ ngay</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Tác vụ đơn lẻ & Mẫu (Presets) -->
+      <section class="tab-panel" id="tab-single">
+        <header class="page-header">
+          <div>
+            <h1>Tác vụ đơn lẻ &amp; Mẫu lệnh</h1>
+            <p class="subtitle">Chạy nhanh một lệnh rclone cụ thể (copy, sync, move, check, ls, size, about, delete) và lưu làm mẫu tái sử dụng.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btn-save-preset" type="button">Lưu làm mẫu</button>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Cấu hình lệnh đơn</h2>
+          </div>
+
+          <div class="grid-3">
+            <div class="field">
+              <label for="sng-action">Hành động</label>
+              <select id="sng-action">
+                <option value="copy">copy — Sao chép an toàn (không xóa đích)</option>
+                <option value="sync">sync — Đồng bộ gương (xóa thừa ở đích)</option>
+                <option value="move">move — Di chuyển (xóa nguồn sau khi chép)</option>
+                <option value="bisync">bisync — Đồng bộ 2 chiều</option>
+                <option value="check">check — Đối chiếu nguồn &amp; đích</option>
+                <option value="ls">ls — Liệt kê file</option>
+                <option value="size">size — Tính tổng dung lượng</option>
+                <option value="about">about — Xem dung lượng Cloud</option>
+                <option value="delete">delete — Xóa file theo điều kiện</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="sng-transfers">Transfers</label>
+              <input id="sng-transfers" type="number" min="1" max="64" value="4">
+            </div>
+            <div class="field">
+              <label for="sng-checkers">Checkers</label>
+              <input id="sng-checkers" type="number" min="1" max="64" value="8">
+            </div>
+          </div>
+
+          <div class="ep-grid mt-sm">
+            <div class="ep-box">
+              <div class="ep-head">
+                <strong>Nguồn (Source)</strong>
+                <div class="seg-toggle" data-ep="src">
+                  <button type="button" data-type="local" class="active">Máy tính</button>
+                  <button type="button" data-type="remote">Cloud</button>
+                </div>
+              </div>
+              <div class="ep-local" id="sng-src-local-wrap">
+                <div class="input-group">
+                  <input id="sng-src-local" type="text" placeholder="D:\TaiLieu">
+                  <button class="btn btn-secondary btn-sm" id="btn-sng-src-pick" type="button">Chọn</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-sng-src-browse" type="button">Duyệt</button>
+                </div>
+              </div>
+              <div class="ep-remote" id="sng-src-remote-wrap" style="display:none">
+                <div class="grid-2-tight">
+                  <select id="sng-src-remote"></select>
+                  <div class="input-group">
+                    <input id="sng-src-rpath" type="text" placeholder="PC_Backup/TaiLieu">
+                    <button class="btn btn-secondary btn-sm" id="btn-sng-src-rbrowse" type="button">Duyệt</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <button class="swap-btn" id="btn-sng-swap" type="button" title="Đảo chiều Nguồn ↔ Đích">&harr;</button>
+
+            <div class="ep-box" id="sng-dest-box">
+              <div class="ep-head">
+                <strong>Đích (Destination)</strong>
+                <div class="seg-toggle" data-ep="dst">
+                  <button type="button" data-type="local">Máy tính</button>
+                  <button type="button" data-type="remote" class="active">Cloud</button>
+                </div>
+              </div>
+              <div class="ep-local" id="sng-dst-local-wrap" style="display:none">
+                <div class="input-group">
+                  <input id="sng-dst-local" type="text" placeholder="D:\KhoiPhuc">
+                  <button class="btn btn-secondary btn-sm" id="btn-sng-dst-pick" type="button">Chọn</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-sng-dst-browse" type="button">Duyệt</button>
+                </div>
+              </div>
+              <div class="ep-remote" id="sng-dst-remote-wrap">
+                <div class="grid-2-tight">
+                  <select id="sng-dst-remote"></select>
+                  <div class="input-group">
+                    <input id="sng-dst-rpath" type="text" placeholder="PC_Backup/TaiLieu">
+                    <button class="btn btn-secondary btn-sm" id="btn-sng-dst-rbrowse" type="button">Duyệt</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="check-grid mt-sm">
+            <label class="check-item compact"><input type="checkbox" id="sng-fast-list" checked><span>Fast-list</span></label>
+            <label class="check-item compact"><input type="checkbox" id="sng-update"><span>--update</span></label>
+            <label class="check-item compact"><input type="checkbox" id="sng-skip-existing"><span>--ignore-existing</span></label>
+            <label class="check-item compact"><input type="checkbox" id="sng-checksum"><span>--checksum</span></label>
+          </div>
+
+          <div class="grid-2 mt-sm">
+            <div class="field">
+              <label for="sng-excludes">Exclude (mỗi dòng 1 mẫu)</label>
+              <textarea id="sng-excludes" rows="2" placeholder="*.tmp"></textarea>
+            </div>
+            <div class="field">
+              <label for="sng-extra">Cờ bổ sung</label>
+              <input id="sng-extra" type="text" placeholder="Ví dụ: --max-age 30d">
+            </div>
+          </div>
+
+          <pre class="cmd-preview mt-sm" id="sng-cmd-preview">Chọn nguồn và đích để xem lệnh...</pre>
+
+          <div class="action-bar">
+            <button class="btn btn-secondary btn-sm" id="btn-copy-sng-cmd" type="button">Copy lệnh</button>
+            <div class="btn-row">
+              <button class="btn btn-secondary" id="btn-sng-dryrun" type="button">Chạy thử (Dry-run)</button>
+              <button class="btn btn-primary" id="btn-sng-run" type="button">Chạy ngay</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Mẫu đơn lẻ đã lưu</h2>
+            <input id="preset-search" class="search-input" type="search" placeholder="Tìm mẫu...">
+          </div>
+          <div id="presets-list" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Lịch sử chạy -->
+      <section class="tab-panel" id="tab-history">
+        <header class="page-header">
+          <div>
+            <h1>Lịch sử chạy</h1>
+            <p class="subtitle">Toàn bộ lịch sử được lưu trong <code>rclone-easy.json</code>. Bấm 1 nút để chạy lại, khôi phục form hoặc chạy riêng thư mục bị lỗi.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-ghost danger-text" id="btn-clear-history" type="button">Xóa tất cả</button>
+          </div>
+        </header>
+
+        <div class="card compact-card">
+          <div class="filter-bar">
+            <input id="history-search" class="search-input grow" type="search" placeholder="Tìm theo tên bộ, đường dẫn, câu lệnh...">
+            <select id="history-filter">
+              <option value="all">Tất cả trạng thái</option>
+              <option value="group">Chỉ đồng bộ nhóm</option>
+              <option value="single">Chỉ tác vụ đơn lẻ</option>
+              <option value="success">Thành công</option>
+              <option value="partial">Lỗi một phần</option>
+              <option value="failed">Thất bại</option>
+              <option value="dryrun">Chỉ Dry-run</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="history-list" class="item-list"></div>
+      </section>
+
+      <!-- TAB 4: Cài đặt & Remote -->
+      <section class="tab-panel" id="tab-settings">
+        <header class="page-header">
+          <div>
+            <h1>Cài đặt &amp; Remote Google Drive</h1>
+            <p class="subtitle">Quản lý rclone, kết nối Google Drive, tạo remote mã hóa (<code>crypt</code>) và sao lưu file dữ liệu portable.</p>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Remote rclone đã kết nối</h2>
+            <div class="btn-row">
+              <button class="btn btn-secondary btn-sm" id="btn-settings-refresh-remotes" type="button">Làm mới</button>
+              <button class="btn btn-secondary btn-sm" id="btn-open-rclone-config" type="button">Mở rclone config</button>
+              <button class="btn btn-primary btn-sm" id="btn-settings-create-crypt" type="button">+ Tạo Remote mã hóa</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="folder-table">
+              <thead>
+                <tr>
+                  <th>Tên Remote</th>
+                  <th style="width:160px">Loại</th>
+                  <th>Ghi chú bảo mật</th>
+                </tr>
+              </thead>
+              <tbody id="settings-remotes-tbody"></tbody>
+            </table>
+          </div>
+          <div class="tip-box mt-sm">
+            <strong>Quy trình chuẩn trên Windows 11:</strong> (1) Bấm <b>Mở rclone config</b> để tạo remote Google Drive gốc (ví dụ <code>gdrive</code>) và đăng nhập trình duyệt &rarr; (2) Bấm <b>+ Tạo Remote mã hóa</b> để bọc 1 thư mục trên Google Drive bằng mật khẩu (ví dụ <code>gdrive-crypt</code>) &rarr; (3) Quay lại tab <b>Đồng bộ nhiều thư mục</b> để thêm các thư mục local.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Đường dẫn rclone &amp; Dữ liệu Portable</h2>
+          </div>
+
+          <div class="field">
+            <label for="set-rclone-path">Đường dẫn <code>rclone.exe</code> <span class="hint-inline">(để trống để tự dò tìm)</span></label>
+            <div class="input-group">
+              <input id="set-rclone-path" type="text" placeholder="Tự động tìm cạnh .exe, trong PATH hoặc WinGet">
+              <button class="btn btn-secondary" id="btn-pick-rclone" type="button">Chọn file...</button>
+            </div>
+            <div class="hint-line" id="set-rclone-detected"></div>
+            <div class="winget-hint mt-xs" id="winget-hint" style="display:none">
+              <span>Chưa cài rclone? Chạy lệnh sau trong Windows Terminal:</span>
+              <code>winget install Rclone.Rclone</code>
+              <button class="btn btn-secondary btn-sm" id="btn-copy-winget" type="button">Copy</button>
+            </div>
+          </div>
+
+          <div class="field mt-sm">
+            <label>File lưu cấu hình &amp; lịch sử</label>
+            <div class="input-group">
+              <input id="set-datafile-path" type="text" readonly>
+              <button class="btn btn-secondary" id="btn-reveal-data" type="button">Mở thư mục</button>
+              <a class="btn btn-secondary" href="/api/export" download="rclone-easy.json">Tải sao lưu JSON</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Tùy chọn mặc định</h2>
+          </div>
+          <div class="grid-4">
+            <div class="field">
+              <label for="set-transfers">Transfers mặc định</label>
+              <input id="set-transfers" type="number" min="1" max="64" value="4">
+            </div>
+            <div class="field">
+              <label for="set-checkers">Checkers mặc định</label>
+              <input id="set-checkers" type="number" min="1" max="64" value="8">
+            </div>
+            <div class="field">
+              <label for="set-max-history">Giới hạn lịch sử</label>
+              <input id="set-max-history" type="number" min="20" max="2000" value="200">
+            </div>
+            <div class="field">
+              <label for="set-theme">Giao diện</label>
+              <select id="set-theme">
+                <option value="system">Theo hệ thống</option>
+                <option value="light">Sáng (Light)</option>
+                <option value="dark">Tối (Dark)</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="check-item compact mt-sm">
+            <input type="checkbox" id="set-confirm-dangerous" checked>
+            <span>Hiển thị hộp thoại xác nhận an toàn trước khi chạy lệnh có thể ghi đè/xóa (<code>sync</code>, <code>move</code>, <code>bisync</code>, <code>delete</code>)</span>
+          </label>
+
+          <div class="action-bar mt-sm">
+            <span></span>
+            <button class="btn btn-primary" id="btn-save-settings" type="button">Lưu cài đặt</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Khung theo dõi tiến trình & log trực tiếp (cố định phía dưới khi có run) -->
+      <section class="console-drawer" id="console-drawer" style="display:none">
+        <div class="console-head">
+          <div class="console-title-group">
+            <span class="pill" id="run-status-pill">Đang chạy</span>
+            <strong id="run-title">Đồng bộ...</strong>
+            <span class="muted" id="run-elapsed">0s</span>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-secondary btn-sm" id="btn-copy-log" type="button">Copy log</button>
+            <button class="btn btn-danger btn-sm" id="btn-stop-run" type="button">Dừng</button>
+            <button class="btn btn-ghost btn-sm" id="btn-close-console" type="button">Ẩn</button>
+          </div>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-meta">
+            <span id="run-progress-text">Đang chuẩn bị...</span>
+            <span id="run-batch-counter"></span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="run-progress-fill" style="width:0%"></div>
+          </div>
+        </div>
+
+        <div class="batch-chips" id="run-batch-chips"></div>
+        <pre class="log-viewport" id="run-log-viewport"></pre>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Tạo Remote mã hóa trên Google Drive -->
+  <div class="modal-backdrop" id="modal-crypt" style="display:none">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Tạo Remote mã hóa (<code>crypt</code>) trên Google Drive</h3>
+        <button class="btn-close" data-close="modal-crypt" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="tip-box">
+          Tất cả file tải lên qua remote này sẽ được mã hóa trên máy tính của bạn <b>trước khi</b> gửi lên Google Drive. Nếu chưa có remote Google Drive gốc, hãy bấm
+          <button class="btn-link" id="btn-crypt-open-config" type="button">Mở rclone config</button> trước để đăng nhập Google.
+        </div>
+
+        <div class="grid-2 mt-sm">
+          <div class="field">
+            <label for="crypt-base-remote">1. Remote Google Drive gốc</label>
+            <select id="crypt-base-remote"></select>
+          </div>
+          <div class="field">
+            <label for="crypt-folder-name">2. Thư mục chứa file mã hóa trên Drive</label>
+            <input id="crypt-folder-name" type="text" value="VaultEncrypted" placeholder="Ví dụ: VaultEncrypted">
+          </div>
+        </div>
+
+        <div class="grid-2 mt-sm">
+          <div class="field">
+            <label for="crypt-name">3. Tên Remote mã hóa mới</label>
+            <input id="crypt-name" type="text" value="gdrive-crypt" placeholder="Ví dụ: gdrive-crypt">
+          </div>
+          <div class="field">
+            <label for="crypt-fn-enc">Mã hóa tên file</label>
+            <select id="crypt-fn-enc">
+              <option value="standard">standard (Khuyến nghị — bảo mật cao)</option>
+              <option value="obfuscate">obfuscate (Xáo trộn nhẹ)</option>
+              <option value="off">off (Chỉ mã hóa nội dung file)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2 mt-sm">
+          <div class="field">
+            <label for="crypt-password">4. Mật khẩu mã hóa (Password)</label>
+            <input id="crypt-password" type="password" autocomplete="new-password" placeholder="Nhập mật khẩu mạnh">
+          </div>
+          <div class="field">
+            <label for="crypt-password-confirm">Nhập lại mật khẩu</label>
+            <input id="crypt-password-confirm" type="password" autocomplete="new-password" placeholder="Xác nhận mật khẩu">
+          </div>
+        </div>
+
+        <div class="field mt-sm">
+          <label for="crypt-salt">Salt / Password2 <span class="hint-inline">(tùy chọn, tăng bảo mật)</span></label>
+          <input id="crypt-salt" type="password" autocomplete="new-password" placeholder="Để trống nếu không dùng">
+        </div>
+
+        <label class="check-item compact mt-sm">
+          <input type="checkbox" id="crypt-dir-enc" checked>
+          <span>Mã hóa cả tên thư mục con (<code>directory_name_encryption</code>)</span>
+        </label>
+
+        <div class="alert alert-warning mt-sm">
+          <strong>Quan trọng:</strong> Rclone Easy <b>không lưu mật khẩu hay Salt</b> vào <code>rclone-easy.json</code> (rclone tự lưu dạng obscured trong <code>rclone.conf</code>). Hãy ghi nhớ và sao lưu mật khẩu ở nơi an toàn — mất mật khẩu sẽ không thể giải mã dữ liệu!
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-secondary" data-close="modal-crypt" type="button">Hủy</button>
+        <button class="btn btn-primary" id="btn-submit-crypt" type="button">Tạo Remote mã hóa</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Duyệt thư mục Local / Cloud -->
+  <div class="modal-backdrop" id="modal-browser" style="display:none">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="browser-title">Chọn thư mục</h3>
+        <button class="btn-close" data-close="modal-browser" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="input-group">
+          <button class="btn btn-secondary btn-sm" id="btn-browser-up" type="button">&uarr; Lên</button>
+          <input id="browser-current-path" type="text" readonly>
+        </div>
+        <div class="browser-list mt-sm" id="browser-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-secondary" data-close="modal-browser" type="button">Hủy</button>
+        <button class="btn btn-primary" id="btn-browser-select" type="button">Chọn thư mục này</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Xác nhận / Nhập tên mẫu / Xem log -->
+  <div class="modal-backdrop" id="modal-confirm" style="display:none">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3 id="confirm-title">Xác nhận</h3>
+        <button class="btn-close" data-close="modal-confirm" type="button">&times;</button>
+      </div>
+      <div class="modal-body" id="confirm-body"></div>
+      <div class="modal-foot">
+        <button class="btn btn-secondary" data-close="modal-confirm" type="button">Hủy</button>
+        <button class="btn btn-primary" id="btn-confirm-ok" type="button">Xác nhận</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="modal-log" style="display:none">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="log-modal-title">Chi tiết log</h3>
+        <button class="btn-close" data-close="modal-log" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <pre class="log-viewport tall" id="log-modal-content"></pre>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-secondary" id="btn-copy-log-modal" type="button">Copy log</button>
+        <button class="btn btn-primary" data-close="modal-log" type="button">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
