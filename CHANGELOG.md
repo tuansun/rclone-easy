@@ -8,7 +8,8 @@ Bản cập nhật lớn dựa trên phản hồi thực tế khi chạy `v0.1` 
 - **Không cần tắt mở lại app sau khi kết nối Google Drive / cài rclone:**
   - Bổ sung quét thư mục `WinGet\Packages\Rclone.Rclone*` trong `DiscoverRclone`.
   - Tự động làm mới danh sách remote & trạng thái `rclone` khi quay lại cửa sổ ứng dụng (`window.focus`) và thêm nút `↻` ngay cạnh dropdown remote trong modal tạo kho mã hóa.
-  - Thêm nút **Kết nối Google Drive (1-click)** gọi `rclone config create <name> drive` để mở thẳng OAuth Google trên trình duyệt (bỏ qua 12 câu hỏi CLI).
+  - Thêm nút **Kết nối Google Drive (1-click)** gọi `rclone config create <name> drive` để mở thẳng OAuth Google trên trình duyệt (bỏ qua 12 câu hỏi CLI) và tự cập nhật danh sách remote ngay khi xong.
+  - Hỗ trợ nhập **Client ID & Client Secret riêng** cho Google Drive theo khuyến nghị chính thức của rclone ([making-your-own-client-id](https://rclone.org/drive/#making-your-own-client-id)) để tránh nghẽn/sập ID dùng chung — không lưu secret vào `rclone-easy.json` và tự che thành `***` trong thông báo lỗi.
 - **Sửa lỗi "Duyệt Cloud":**
   - Nâng timeout lên 35s, dùng `rclone lsf --dirs-only --format p --max-depth 1`, tách riêng `stdout`/`stderr`, tự dự phòng `rclone lsd` khi cần.
   - Kho mã hóa trống hoặc thư mục gốc chưa tạo trên Google Drive không còn báo lỗi đỏ — app tự quay về thư mục gốc kèm thông báo nhẹ nhàng.

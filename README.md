@@ -1,18 +1,18 @@
 <div align="center">
 
-# Rclone Easy `v0.1`
+# Rclone Easy `v0.2`
 
 **Đơn giản hóa `rclone` trên Windows 11 — Đồng bộ nhiều thư mục máy tính vào 1 thư mục mã hóa (`crypt`) trên Google Drive, không cần nhớ lệnh.**
 
 *A single-file, zero-dependency portable Windows 11 Fluent GUI for safely syncing multiple local folders into one rclone-encrypted Google Drive vault — with portable JSON config & history.*
 
-[![Release](https://img.shields.io/badge/version-v0.1-0067c0?style=flat-square)](https://github.com/tuansun/rclone-easy/releases/tag/v0.1)
-[![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078d4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/tuansun/rclone-easy/releases/tag/v0.1)
+[![Release](https://img.shields.io/badge/version-v0.2-0067c0?style=flat-square)](https://github.com/tuansun/rclone-easy/releases/tag/v0.2)
+[![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078d4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/tuansun/rclone-easy/releases/tag/v0.2)
 [![Go](https://img.shields.io/badge/Go-1.24%20(stdlib%20only)-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![Dependencies](https://img.shields.io/badge/dependencies-zero-107c41?style=flat-square)](#tự-biên-dịch-từ-mã-nguồn)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-[Tải xuống v0.1 (`rclone-easy.exe`)](https://github.com/tuansun/rclone-easy/releases/tag/v0.1) · [Tính năng & Lá chắn an toàn](#5-lá-chắn-bảo-vệ-dữ-liệu) · [Hướng dẫn nhanh](#hướng-dẫn-sử-dụng-nhanh-trên-windows-11) · [Lệnh CLI phụ](#lệnh-cli-phụ-dùng-kèm-windows-task-scheduler)
+[Tải xuống v0.2 (`rclone-easy.exe`)](https://github.com/tuansun/rclone-easy/releases/tag/v0.2) · [Tính năng & Lá chắn an toàn](#5-lá-chắn-bảo-vệ-dữ-liệu) · [Hướng dẫn nhanh](#hướng-dẫn-sử-dụng-nhanh-trên-windows-11) · [Lệnh CLI phụ](#lệnh-cli-phụ-dùng-kèm-windows-task-scheduler)
 
 </div>
 
@@ -27,7 +27,7 @@
 - Lo nơm nớp mỗi lần chạy `sync`: nhỡ ổ cứng rời chưa cắm hoặc thư mục local bị rỗng thì Drive bị xóa sạch!
 - Không lưu lại lịch sử rõ ràng để biết lần trước chạy gì, thư mục nào lỗi để chạy lại đúng thư mục đó.
 
-**Rclone Easy `v0.1`** gói gọn toàn bộ giải pháp vào **1 file duy nhất `rclone-easy.exe`** (~7 MB, không cần cài Python, Node.js hay .NET): bấm đúp là mở giao diện **Windows 11 Fluent** gọn nhẹ, lưu mọi cấu hình, bộ đồng bộ và lịch sử chạy vào **`rclone-easy.json` ngay cạnh file `.exe`**.
+**Rclone Easy `v0.2`** gói gọn toàn bộ giải pháp vào **1 file duy nhất `rclone-easy.exe`** (~7.2 MB, không cần cài Python, Node.js hay .NET): bấm đúp là mở giao diện **Windows 11 Fluent** tối giản, lưu mọi cấu hình, bộ đồng bộ và lịch sử chạy vào **`rclone-easy.json` ngay cạnh file `.exe`**.
 
 ---
 
@@ -37,8 +37,8 @@ Dự án này là kết quả của màn phối hợp trực tiếp giữa ngư�
 
 | Vai trò | Thực hiện | Ghi chú |
 |---|---|---|
-| **Ý tưởng, định hướng sản phẩm & Chịu trách nhiệm pháp lý** | **[tuansun](https://github.com/tuansun)** | Đề xuất bài toán, tiêu chí an toàn dữ liệu, kiểm duyệt phát hành và chịu trách nhiệm pháp lý đối với phần mềm |
-| **Lập trình & Phát triển (Coder / Dev)** | **Antigravity** *(Google DeepMind)* | Thiết kế kiến trúc Go stdlib, giao diện Fluent UI, bộ kiểm tra chống xung đột/bảo vệ `sync`, bộ test `-race` và đóng gói `v0.1` |
+| **Ý tưởng, định hướng sản phẩm & Chịu trách nhiệm pháp lý** | **[tuansun](https://github.com/tuansun)** | Đề xuất bài toán, tiêu chí an toàn dữ liệu, kiểm thử thực tế trên Windows 11 và chịu trách nhiệm pháp lý đối với phần mềm |
+| **Lập trình & Phát triển (Coder / Dev)** | **Antigravity** *(Google DeepMind)* | Thiết kế kiến trúc Go stdlib, giao diện Fluent UI, bộ kiểm tra chống xung đột/bảo vệ `sync`, cơ chế chống treo log lớn, bộ test `-race` và đóng gói `v0.2` |
 
 ---
 

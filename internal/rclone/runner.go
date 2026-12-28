@@ -347,12 +347,20 @@ func ListRemoteDirs(ctx context.Context, rclonePath, remote, subpath string) (Re
 	return RemoteDirResult{}, friendlyRemoteBrowseError(target, errText, runErr)
 }
 
+// ConnectGDriveRequest chứa thông tin kết nối remote Google Drive (hỗ trợ Client ID & Secret riêng).
+type ConnectGDriveRequest struct {
+	Name         string `json:"name"`
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
 // ConnectGoogleDrive chạy `rclone config create <name> drive` để mở thẳng OAuth Google trên trình duyệt (bỏ qua 12 câu hỏi CLI).
-func ConnectGoogleDrive(ctx context.Context, rclonePath, remoteName string) (string, error) {
+// Nếu cung cấp Client ID & Client Secret riêng, Secret tuyệt đối không ghi log, không lưu vào rclone-easy.json và được xóa khỏi thông báo lỗi.
+func ConnectGoogleDrive(ctx context.Context, rclonePath string, req ConnectGDriveRequest) (string, error) {
 	if strings.TrimSpace(rclonePath) == "" {
 		return "", errors.New("chưa tìm thấy rclone trên máy")
 	}
-	name := strings.TrimSuffix(strings.TrimSpace(remoteName), ":")
+	name := strings.TrimSuffix(strings.TrimSpace(req.Name), ":")
 	if name == "" {
 		name = "gdrive"
 	}
@@ -360,9 +368,20 @@ func ConnectGoogleDrive(ctx context.Context, rclonePath, remoteName string) (str
 		return "", errors.New("tên remote Google Drive chỉ nên gồm chữ cái, số, gạch dưới (_), gạch ngang (-) hoặc dấu chấm (.)")
 	}
 
+	clientID := strings.TrimSpace(req.ClientID)
+	clientSecret := strings.TrimSpace(req.ClientSecret)
+	if (clientID == "") != (clientSecret == "") {
+		return "", errors.New("nếu dùng Client ID riêng, vui lòng nhập đầy đủ cả Client ID và Client Secret (hoặc để trống cả hai để dùng mặc định của rclone)")
+	}
+
+	args := []string{"config", "create", name, "drive"}
+	if clientID != "" && clientSecret != "" {
+		args = append(args, "client_id="+clientID, "client_secret="+clientSecret)
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(callCtx, rclonePath, "config", "create", name, "drive")
+	cmd := exec.CommandContext(callCtx, rclonePath, args...)
 	platform.ConfigureHiddenCmd(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -373,6 +392,9 @@ func ConnectGoogleDrive(ctx context.Context, rclonePath, remoteName string) (str
 			return "", errors.New("đã hủy kết nối Google Drive")
 		}
 		msg := strings.TrimSpace(string(out))
+		if clientSecret != "" {
+			msg = strings.ReplaceAll(msg, clientSecret, "***")
+		}
 		if msg == "" {
 			msg = err.Error()
 		}

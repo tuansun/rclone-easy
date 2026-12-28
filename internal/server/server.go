@@ -314,11 +314,12 @@ func (s *Server) handleConnectGDrive(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "chưa tìm thấy rclone trên máy — hãy cài đặt bằng `winget install Rclone.Rclone` hoặc chọn file rclone.exe"})
 		return
 	}
-	var req struct {
-		Name string `json:"name"`
+	var req rclone.ConnectGDriveRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "dữ liệu không hợp lệ: " + err.Error()})
+		return
 	}
-	_ = decodeJSON(r, &req)
-	createdName, err := rclone.ConnectGoogleDrive(r.Context(), rc.Path, req.Name)
+	createdName, err := rclone.ConnectGoogleDrive(r.Context(), rc.Path, req)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

@@ -615,7 +615,7 @@
 
   <!-- Modal: Kết nối Google Drive 1-click -->
   <div class="modal-backdrop" id="modal-gdrive" style="display:none">
-    <div class="modal modal-sm">
+    <div class="modal" style="max-width:520px">
       <div class="modal-head">
         <h3>Kết nối Google Drive</h3>
         <button class="btn-close" data-close="modal-gdrive" type="button">&times;</button>
@@ -626,6 +626,27 @@
           <label for="gdrive-name-input">Tên remote Google Drive</label>
           <input id="gdrive-name-input" type="text" value="gdrive" placeholder="Ví dụ: gdrive">
         </div>
+
+        <label class="check-item compact mt-sm">
+          <input type="checkbox" id="gdrive-use-custom-id">
+          <span><strong>Dùng Client ID riêng</strong> <span class="hint-inline">(Khuyến nghị — tránh nghẽn hoặc sập ID dùng chung của rclone)</span></span>
+        </label>
+
+        <div id="gdrive-custom-id-panel" style="display:none; margin-top:10px">
+          <div class="tip-box">
+            <a href="https://rclone.org/drive/#making-your-own-client-id" target="_blank" rel="noopener noreferrer" style="color:var(--accent); font-weight:600">Hướng dẫn tạo Client ID riêng của rclone ↗</a><br>
+            <span class="muted">Tạo OAuth Client loại Desktop App trên Google Cloud Console, bật Google Drive API (nên Publish app hoặc thêm email vào Test users). Secret chỉ truyền cho rclone, không lưu vào <code>rclone-easy.json</code>.</span>
+          </div>
+          <div class="field mt-sm">
+            <label for="gdrive-client-id">Client ID</label>
+            <input id="gdrive-client-id" type="text" autocomplete="off" placeholder="1234567890-xxxx.apps.googleusercontent.com">
+          </div>
+          <div class="field mt-sm">
+            <label for="gdrive-client-secret">Client Secret</label>
+            <input id="gdrive-client-secret" type="password" autocomplete="new-password" placeholder="GOCSPX-...">
+          </div>
+        </div>
+
         <div class="alert alert-warning" id="gdrive-connecting-note" style="display:none">
           <strong>Đang chờ đăng nhập trên trình duyệt...</strong> Hãy hoàn tất cấp quyền cho rclone trên tab trình duyệt vừa mở (tối đa 3 phút).
         </div>

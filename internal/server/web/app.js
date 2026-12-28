@@ -1111,6 +1111,10 @@
 
   // ---------------- 1-Click Connect Google Drive Modal ----------------
   function openGDriveModal() {
+    $('gdrive-use-custom-id').checked = false;
+    $('gdrive-custom-id-panel').style.display = 'none';
+    $('gdrive-client-id').value = '';
+    $('gdrive-client-secret').value = '';
     $('gdrive-connecting-note').style.display = 'none';
     $('btn-submit-gdrive').disabled = false;
     $('modal-gdrive').style.display = 'flex';
@@ -1119,13 +1123,24 @@
 
   async function submitConnectGDrive() {
     const name = $('gdrive-name-input').value.trim() || 'gdrive';
+    const useCustom = $('gdrive-use-custom-id').checked;
+    const client_id = useCustom ? $('gdrive-client-id').value.trim() : '';
+    const client_secret = useCustom ? $('gdrive-client-secret').value.trim() : '';
+
+    if (useCustom && (!client_id || !client_secret)) {
+      toast('Vui lòng nhập đầy đủ cả Client ID và Client Secret (hoặc bỏ tích để dùng mặc định của rclone).', 'error');
+      if (!client_id) $('gdrive-client-id').focus();
+      else $('gdrive-client-secret').focus();
+      return;
+    }
+
     const btn = $('btn-submit-gdrive');
     btn.disabled = true;
     $('gdrive-connecting-note').style.display = 'block';
     const ctrl = new AbortController();
     state.gdriveAbort = ctrl;
     try {
-      const res = await api('POST', '/api/remotes/connect-gdrive', { name }, { signal: ctrl.signal });
+      const res = await api('POST', '/api/remotes/connect-gdrive', { name, client_id, client_secret }, { signal: ctrl.signal });
       if (res.rclone) { state.rclone = res.rclone; updateRclonePill(); }
       state.remotes = res.remotes || [];
       renderRemoteSelects();
@@ -1140,6 +1155,7 @@
       state.gdriveAbort = null;
       btn.disabled = false;
       $('gdrive-connecting-note').style.display = 'none';
+      $('gdrive-client-secret').value = '';
     }
   }
 
@@ -1746,6 +1762,11 @@
     // Settings & Setup events
     $('btn-settings-refresh-remotes').addEventListener('click', () => loadRemotes(false, true));
     $('btn-connect-gdrive').addEventListener('click', openGDriveModal);
+    $('gdrive-use-custom-id').addEventListener('change', e => {
+      const open = e.target.checked;
+      $('gdrive-custom-id-panel').style.display = open ? 'block' : 'none';
+      if (open) setTimeout(() => $('gdrive-client-id')?.focus(), 50);
+    });
     $('btn-submit-gdrive').addEventListener('click', submitConnectGDrive);
     $('btn-crypt-connect-gdrive').addEventListener('click', () => {
       $('modal-crypt').style.display = 'none';

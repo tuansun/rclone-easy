@@ -139,9 +139,11 @@ func TestAPISecurityGroupCRUDPreviewAndRunSSE(t *testing.T) {
 		t.Fatalf("mkdir failed: %d", resp.StatusCode)
 	}
 
-	// 3d. connect-gdrive endpoint.
+	// 3d. connect-gdrive endpoint with custom Client ID & Secret (must not persist secret).
 	resp = doReq(t, http.MethodPost, ts.URL+"/api/remotes/connect-gdrive", map[string]string{
-		"name": "mygdrive",
+		"name":          "mygdrive",
+		"client_id":     "12345.apps.googleusercontent.com",
+		"client_secret": "GOCSPX-server-test-secret",
 	}, true)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -260,9 +262,9 @@ func TestAPISecurityGroupCRUDPreviewAndRunSSE(t *testing.T) {
 		t.Fatalf("create crypt failed: %d", resp.StatusCode)
 	}
 
-	// 8. Verify JSON file on disk has no password.
+	// 8. Verify JSON file on disk has no password or client_secret.
 	raw, _ := os.ReadFile(filepath.Join(dir, store.DataFileName))
-	if strings.Contains(string(raw), "top-secret-pw") {
-		t.Fatalf("password leaked into rclone-easy.json!")
+	if strings.Contains(string(raw), "top-secret-pw") || strings.Contains(string(raw), "GOCSPX-server-test-secret") {
+		t.Fatalf("secret leaked into rclone-easy.json!")
 	}
 }

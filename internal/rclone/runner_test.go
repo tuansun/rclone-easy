@@ -54,6 +54,10 @@ case "$cmd" in
     ;;
   config)
     if [[ "$1" == "create" ]]; then
+      if [[ "$2" == "failsecret" ]]; then
+        echo "ERROR : invalid config $* " >&2
+        exit 1
+      fi
       echo "Created remote $2 ($3)"
       exit 0
     fi
@@ -173,10 +177,38 @@ func TestDiscoverListBrowseAndCreateRemotes(t *testing.T) {
 		t.Fatalf("MakeRemoteDir failed: %v", err)
 	}
 
-	// Kết nối Google Drive 1-click.
-	created, err := ConnectGoogleDrive(context.Background(), fake, "mygdrive")
+	// Kết nối Google Drive 1-click (mặc định).
+	created, err := ConnectGoogleDrive(context.Background(), fake, ConnectGDriveRequest{Name: "mygdrive"})
 	if err != nil || created != "mygdrive:" {
-		t.Fatalf("ConnectGoogleDrive failed: %q %v", created, err)
+		t.Fatalf("ConnectGoogleDrive default failed: %q %v", created, err)
+	}
+
+	// Kết nối Google Drive với Client ID & Secret riêng.
+	created2, err := ConnectGoogleDrive(context.Background(), fake, ConnectGDriveRequest{
+		Name:         "mygdrive2",
+		ClientID:     "12345.apps.googleusercontent.com",
+		ClientSecret: "GOCSPX-my-secret-value",
+	})
+	if err != nil || created2 != "mygdrive2:" {
+		t.Fatalf("ConnectGoogleDrive custom failed: %q %v", created2, err)
+	}
+
+	// Nhập thiếu Client Secret -> báo lỗi kiểm tra.
+	if _, err := ConnectGoogleDrive(context.Background(), fake, ConnectGDriveRequest{
+		Name:     "partial",
+		ClientID: "12345.apps.googleusercontent.com",
+	}); err == nil {
+		t.Fatalf("expected error when only client_id is provided")
+	}
+
+	// Lỗi từ rclone có chứa secret -> phải được che thành ***.
+	_, err = ConnectGoogleDrive(context.Background(), fake, ConnectGDriveRequest{
+		Name:         "failsecret",
+		ClientID:     "12345.apps.googleusercontent.com",
+		ClientSecret: "GOCSPX-ultra-secret",
+	})
+	if err == nil || strings.Contains(err.Error(), "GOCSPX-ultra-secret") || !strings.Contains(err.Error(), "***") {
+		t.Fatalf("expected scrubbed secret in error, got: %v", err)
 	}
 
 	// Tạo remote crypt (kèm best-effort mkdir).
