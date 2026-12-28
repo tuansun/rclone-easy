@@ -100,6 +100,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/remotes", s.handleListRemotes)
 	mux.HandleFunc("GET /api/remotes/lsdirs", s.handleListRemoteDirs)
+	mux.HandleFunc("POST /api/remotes/connect-gdrive", s.handleConnectGDrive)
+	mux.HandleFunc("POST /api/remotes/mkdir", s.handleMakeRemoteDir)
 	mux.HandleFunc("POST /api/remotes/create-crypt", s.handleCreateCrypt)
 
 	mux.HandleFunc("POST /api/groups", s.handleSaveGroup)
@@ -268,13 +270,18 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleListRemotes(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ensureRclone(forceRefresh bool) RcloneStatus {
 	rc := s.getRcloneStatus()
-	if !rc.Found {
+	if forceRefresh || !rc.Found {
 		rc = s.RefreshRclone()
 	}
+	return rc
+}
+
+func (s *Server) handleListRemotes(w http.ResponseWriter, r *http.Request) {
+	rc := s.ensureRclone(r.URL.Query().Get("refresh") == "1")
 	if !rc.Found {
-		writeJSON(w, http.StatusOK, map[string]any{"remotes": []model.RemoteInfo{}, "rclone_found": false})
+		writeJSON(w, http.StatusOK, map[string]any{"remotes": []model.RemoteInfo{}, "rclone_found": false, "rclone": rc})
 		return
 	}
 	remotes, err := rclone.ListRemotes(r.Context(), rc.Path)
@@ -282,27 +289,87 @@ func (s *Server) handleListRemotes(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"remotes": remotes, "rclone_found": true})
+	writeJSON(w, http.StatusOK, map[string]any{"remotes": remotes, "rclone_found": true, "rclone": rc})
 }
 
 func (s *Server) handleListRemoteDirs(w http.ResponseWriter, r *http.Request) {
-	rc := s.getRcloneStatus()
+	rc := s.ensureRclone(false)
 	if !rc.Found {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "chưa tìm thấy rclone"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "chưa tìm thấy rclone trên máy"})
 		return
 	}
 	remote := r.URL.Query().Get("remote")
 	path := r.URL.Query().Get("path")
-	dirs, err := rclone.ListRemoteDirs(r.Context(), rc.Path, remote, path)
+	res, err := rclone.ListRemoteDirs(r.Context(), rc.Path, remote, path)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dirs": dirs, "remote": rclone.NormalizeRemoteName(remote), "path": rclone.JoinRemotePath(path)})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleConnectGDrive(w http.ResponseWriter, r *http.Request) {
+	rc := s.ensureRclone(true)
+	if !rc.Found {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "chưa tìm thấy rclone trên máy — hãy cài đặt bằng `winget install Rclone.Rclone` hoặc chọn file rclone.exe"})
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	_ = decodeJSON(r, &req)
+	createdName, err := rclone.ConnectGoogleDrive(r.Context(), rc.Path, req.Name)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	remotes, _ := rclone.ListRemotes(r.Context(), rc.Path)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"created_name": createdName,
+		"remotes":      remotes,
+		"rclone":       rc,
+	})
+}
+
+func (s *Server) handleMakeRemoteDir(w http.ResponseWriter, r *http.Request) {
+	rc := s.ensureRclone(false)
+	if !rc.Found {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "chưa tìm thấy rclone trên máy"})
+		return
+	}
+	var req struct {
+		Remote string `json:"remote"`
+		Path   string `json:"path"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "dữ liệu không hợp lệ: " + err.Error()})
+		return
+	}
+	if err := rclone.MakeRemoteDir(r.Context(), rc.Path, req.Remote, req.Path); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	parent := ""
+	cleaned := rclone.JoinRemotePath(req.Path)
+	if idx := strings.LastIndex(cleaned, "/"); idx >= 0 {
+		parent = cleaned[:idx]
+	}
+	res, err := rclone.ListRemoteDirs(r.Context(), rc.Path, req.Remote, parent)
+	if err != nil {
+		writeJSON(w, http.StatusOK, rclone.RemoteDirResult{
+			Remote: rclone.NormalizeRemoteName(req.Remote),
+			Path:   parent,
+			Dirs:   []string{},
+			Notice: "Đã tạo thư mục mới thành công.",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleCreateCrypt(w http.ResponseWriter, r *http.Request) {
-	rc := s.getRcloneStatus()
+	rc := s.ensureRclone(false)
 	if !rc.Found {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "chưa tìm thấy rclone trên máy"})
 		return
@@ -322,6 +389,7 @@ func (s *Server) handleCreateCrypt(w http.ResponseWriter, r *http.Request) {
 		"ok":           true,
 		"created_name": createdName,
 		"remotes":      remotes,
+		"rclone":       rc,
 	})
 }
 
@@ -597,7 +665,7 @@ func (s *Server) handleListLocalDir(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOpenRcloneConfig(w http.ResponseWriter, _ *http.Request) {
-	rc := s.getRcloneStatus()
+	rc := s.ensureRclone(false)
 	bin := rc.Path
 	if bin == "" {
 		bin = "rclone"

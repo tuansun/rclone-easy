@@ -255,6 +255,14 @@ func runCLI(subcmd string, args []string) int {
 				if m, ok := ev.Data.(map[string]string); ok {
 					fmt.Println(m["line"])
 				}
+			case "job_logs":
+				if m, ok := ev.Data.(map[string]any); ok {
+					if lines, ok := m["lines"].([]string); ok {
+						for _, line := range lines {
+							fmt.Println(line)
+						}
+					}
+				}
 			case "job_progress":
 				if p, ok := ev.Data.(model.ProgressInfo); ok {
 					fmt.Printf("\r[Tiến độ] %s %s          ", p.Transferred, p.Speed)

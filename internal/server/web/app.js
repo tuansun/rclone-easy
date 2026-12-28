@@ -9,6 +9,15 @@
     'System Volume Information/**'
   ];
 
+  const MODE_HINTS = {
+    copy: 'Chép file mới/đổi lên Drive mã hóa. Không bao giờ xóa file cũ trên Drive.',
+    sync: 'Drive giống hệt máy tính. File cũ/bị xóa tự động chuyển an toàn vào _Archive.',
+    bisync: 'Đồng bộ hai chiều Máy ↔ Drive mã hóa (lần đầu cần bật --resync trong Nâng cao).',
+    restore: 'Tải & giải mã dữ liệu từ Drive về lại đúng thư mục local trên máy tính.'
+  };
+
+  const MAX_DOM_LOG_LINES = 250;
+
   const state = {
     data: { version: 1, settings: {}, sync_groups: [], presets: [], history: [] },
     dataFile: '',
@@ -26,7 +35,14 @@
     browserCtx: null,
     confirmCallback: null,
     sse: null,
-    lastLogModalText: ''
+    lastSseAt: 0,
+    lastLogModalText: '',
+    logBodyOpen: true,
+    pendingLogs: [],
+    logFlushTimer: null,
+    logFlushRAF: null,
+    lastFocusRefreshAt: 0,
+    gdriveAbort: null
   };
   state.currentGroup = createBlankGroup();
 
@@ -42,7 +58,7 @@
       pinned: false,
       mode: 'sync',
       remote: (firstCrypt || firstAny)?.name || '',
-      base_path: 'PC_Backup',
+      base_path: '',
       folders: [],
       guard_empty_local: true,
       backup_deleted: true,
@@ -81,10 +97,11 @@
     setTimeout(() => el.remove(), 3600);
   }
 
-  async function api(method, url, body) {
+  async function api(method, url, body, extraOpts = {}) {
     const opts = {
       method,
-      headers: { 'X-Rclone-Easy': '1' }
+      headers: { 'X-Rclone-Easy': '1' },
+      ...extraOpts
     };
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
@@ -137,8 +154,7 @@
         month: '2-digit',
         day: '2-digit',
         hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit'
+        minute: '2-digit'
       });
     } catch {
       return iso;
@@ -156,16 +172,6 @@
       cancelled: 'Đã dừng'
     };
     return map[st] || st;
-  }
-
-  function modeLabel(m) {
-    const map = {
-      copy: 'Tải lên (copy)',
-      sync: 'Đồng bộ gương (sync)',
-      bisync: '2 chiều (bisync)',
-      restore: 'Khôi phục (restore)'
-    };
-    return map[m] || m;
   }
 
   function applyTheme(theme) {
@@ -215,6 +221,16 @@
     }
   }
 
+  function toggleAccordion(btnId, panelId, caretId) {
+    const btn = $(btnId);
+    const panel = $(panelId);
+    const caret = $(caretId);
+    const open = panel.style.display === 'none';
+    panel.style.display = open ? 'block' : 'none';
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (caret) caret.textContent = open ? '▾' : '▸';
+  }
+
   function updateBadges() {
     $('badge-groups').textContent = (state.data.sync_groups || []).length;
     $('badge-presets').textContent = (state.data.presets || []).length;
@@ -239,22 +255,60 @@
     }
   }
 
+  function updateSetupBanner() {
+    const hasCrypt = state.remotes.some(r => r.is_crypt);
+    $('setup-banner').style.display = hasCrypt ? 'none' : 'flex';
+  }
+
+  function updateAdvSummaryChips() {
+    const chips = [];
+    if ($('grp-guard-empty').checked) chips.push('Bảo vệ rỗng');
+    if ($('grp-backup-deleted').checked && state.currentGroup.mode === 'sync') chips.push('Lưu _Archive');
+    if ($('grp-fast-list').checked) chips.push('Fast-list');
+    if ($('grp-update-only').checked) chips.push('--update');
+    if ($('grp-resync').checked && state.currentGroup.mode === 'bisync') chips.push('--resync');
+    $('group-adv-summary').innerHTML = chips.map(c => `<span class="pill pill-muted">${esc(c)}</span>`).join('');
+  }
+
+  function updateGroupActionNote() {
+    const g = state.currentGroup;
+    const enabledCount = (g.folders || []).filter(f => f.enabled && f.local_path.trim()).length;
+    const remote = $('group-remote').value || g.remote;
+    const base = $('group-basepath').value.trim();
+    const target = remote ? joinRemote(remote, base, '') : '';
+    const note = $('group-summary-note');
+    if (enabledCount === 0) {
+      note.textContent = 'Thêm thư mục để bắt đầu đồng bộ.';
+    } else if (!remote) {
+      note.textContent = `Đã chọn ${enabledCount} thư mục — vui lòng chọn kho mã hóa đích.`;
+    } else {
+      note.innerHTML = `Sẵn sàng: <b>${enabledCount} thư mục</b> ${g.mode === 'restore' ? '←' : '→'} <code>${esc(target)}</code>`;
+    }
+  }
+
   // ---------------- Remotes ----------------
-  async function loadRemotes(silent = false) {
+  async function loadRemotes(silent = false, forceRefresh = false) {
     try {
-      const res = await api('GET', '/api/remotes');
+      const url = forceRefresh ? '/api/remotes?refresh=1' : '/api/remotes';
+      const res = await api('GET', url);
+      if (res.rclone) {
+        state.rclone = res.rclone;
+        updateRclonePill();
+      }
       state.remotes = res.remotes || [];
       if (!res.rclone_found && !silent) {
         toast('Chưa tìm thấy rclone trên máy tính.', 'error');
       }
       renderRemoteSelects();
       renderSettingsRemotes();
+      updateSetupBanner();
       if (!state.currentGroup.remote && state.remotes.length > 0) {
         const crypt = state.remotes.find(r => r.is_crypt);
         state.currentGroup.remote = (crypt || state.remotes[0]).name;
         $('group-remote').value = state.currentGroup.remote;
       }
       updateRemoteBadge();
+      updateGroupActionNote();
       renderFolderRows();
       scheduleGroupPreview();
     } catch (e) {
@@ -279,7 +333,7 @@
       for (const r of list) {
         const opt = document.createElement('option');
         opt.value = r.name;
-        opt.textContent = r.is_crypt ? `🔐 ${r.name} (crypt)` : `${r.name} (${r.type})`;
+        opt.textContent = r.is_crypt ? `${r.name} (crypt)` : `${r.name} (${r.type})`;
         sel.appendChild(opt);
       }
       if (prev && [...sel.options].some(o => o.value === prev)) {
@@ -289,10 +343,13 @@
       }
     };
 
-    fill($('group-remote'), '-- Chọn remote --', state.currentGroup.remote);
+    fill($('group-remote'), '-- Chọn kho mã hóa --', state.currentGroup.remote);
     fill($('sng-src-remote'), '-- Chọn remote --');
     fill($('sng-dst-remote'), '-- Chọn remote --');
     fill($('crypt-base-remote'), '-- Chọn Google Drive gốc --', undefined, true);
+    if ($('crypt-base-remote').options.length === 2 && !$('crypt-base-remote').value) {
+      $('crypt-base-remote').selectedIndex = 1;
+    }
   }
 
   function updateRemoteBadge() {
@@ -310,7 +367,7 @@
       warn.style.display = 'none';
     } else {
       badge.className = 'pill pill-warning';
-      badge.textContent = info ? `Không mã hóa (${info.type})` : 'Không rõ loại';
+      badge.textContent = info ? `Chưa mã hóa (${info.type})` : 'Không rõ loại';
       warn.style.display = 'block';
     }
   }
@@ -318,7 +375,7 @@
   function renderSettingsRemotes() {
     const tb = $('settings-remotes-tbody');
     if (state.remotes.length === 0) {
-      tb.innerHTML = '<tr><td colspan="3" class="muted" style="text-align:center; padding:16px">Chưa có remote nào. Hãy bấm <b>Mở rclone config</b> để kết nối Google Drive trước.</td></tr>';
+      tb.innerHTML = '<tr><td colspan="3" class="muted" style="text-align:center; padding:14px">Chưa có remote nào. Bấm <b>Kết nối Google Drive</b> ở bước 1 phía trên để bắt đầu.</td></tr>';
       return;
     }
     tb.innerHTML = state.remotes.map(r => `
@@ -326,8 +383,8 @@
         <td><code>${esc(r.name)}</code></td>
         <td><span class="pill ${r.is_crypt ? 'pill-crypt' : 'pill-muted'}">${r.is_crypt ? 'Mã hóa (crypt)' : esc(r.type)}</span></td>
         <td class="muted">${r.is_crypt
-          ? 'An toàn — nội dung &amp; tên file được mã hóa trước khi tải lên Google Drive.'
-          : 'Remote gốc chưa mã hóa — nên tạo 1 remote <code>crypt</code> bọc lên remote này.'}</td>
+          ? 'An toàn — nội dung &amp; tên file được mã hóa trước khi tải lên.'
+          : 'Remote gốc chưa mã hóa — nên tạo 1 kho <code>crypt</code> bọc lên remote này.'}</td>
       </tr>
     `).join('');
   }
@@ -343,7 +400,7 @@
     for (const g of groups) {
       const opt = document.createElement('option');
       opt.value = g.id;
-      opt.textContent = `${g.pinned ? '★ ' : ''}${g.name} (${(g.folders || []).length} thư mục)`;
+      opt.textContent = `${g.pinned ? '★ ' : ''}${g.name} (${(g.folders || []).length})`;
       sel.appendChild(opt);
     }
     sel.value = state.currentGroupId || '';
@@ -372,12 +429,16 @@
     $('grp-includes').value = (g.includes || []).join('\n');
     $('grp-extra').value = g.extra_flags || '';
 
-    document.querySelectorAll('#group-mode-grid .mode-card').forEach(card => {
-      card.classList.toggle('active', card.dataset.mode === (g.mode || 'sync'));
+    const mode = g.mode || 'sync';
+    document.querySelectorAll('#group-mode-grid .mode-pill').forEach(p => {
+      p.classList.toggle('active', p.dataset.mode === mode);
     });
+    $('group-mode-hint').textContent = MODE_HINTS[mode] || '';
 
     renderGroupSelect();
     updateRemoteBadge();
+    updateAdvSummaryChips();
+    updateGroupActionNote();
     renderFolderRows();
     scheduleGroupPreview();
   }
@@ -425,38 +486,35 @@
       const rs = statusById[f.id];
       const stPill = rs
         ? `<span class="pill pill-${esc(rs.status)}" title="${esc(rs.error_summary || '')}">${esc(statusLabel(rs.status))}</span>`
-        : `<span class="pill pill-muted">${f.enabled ? 'Sẵn sàng' : 'Tạm tắt'}</span>`;
+        : `<span class="pill pill-muted">${f.enabled ? 'Sẵn sàng' : 'Tắt'}</span>`;
 
       return `
         <tr data-idx="${idx}">
-          <td style="text-align:center; padding-top:14px">
+          <td style="text-align:center; padding-top:13px">
             <input type="checkbox" class="fld-enabled" ${f.enabled ? 'checked' : ''}>
           </td>
           <td>
             <div class="input-group">
               <input type="text" class="fld-local" value="${esc(f.local_path)}" placeholder="D:\\TaiLieu">
-              <button class="btn btn-secondary btn-sm btn-fld-pick" type="button" title="Hộp thoại Windows">Chọn</button>
-              <button class="btn btn-secondary btn-sm btn-fld-browse" type="button" title="Duyệt thư mục">Duyệt</button>
+              <button class="btn btn-secondary btn-sm btn-fld-pick" type="button">Chọn</button>
             </div>
-            <div class="target-preview">${target ? esc(target) : 'Chưa chọn remote'}</div>
+            <div class="target-preview">${target ? '→ ' + esc(target) : 'Chưa chọn kho đích'}</div>
           </td>
           <td>
             <input type="text" class="fld-sub" value="${esc(f.remote_subpath)}" placeholder="TaiLieu">
           </td>
-          <td style="padding-top:13px">${stPill}</td>
-          <td style="text-align:right; padding-top:11px">
-            <div class="btn-row" style="justify-content:flex-end; gap:4px">
-              <button class="btn btn-secondary btn-sm btn-fld-dry" type="button" title="Chạy thử riêng thư mục này">Thử</button>
-              <button class="btn btn-secondary btn-sm btn-fld-run" type="button" title="Chạy riêng thư mục này">Chạy</button>
-              <button class="btn btn-ghost btn-sm danger-text btn-fld-del" type="button" title="Bỏ thư mục này">&times;</button>
+          <td>
+            <div class="row-status-actions">
+              ${stPill}
+              <button class="btn btn-secondary btn-icon-only btn-fld-run" type="button" title="Chạy riêng thư mục này">▶</button>
+              <button class="btn btn-ghost btn-icon-only danger-text btn-fld-del" type="button" title="Bỏ dòng này">&times;</button>
             </div>
           </td>
         </tr>
       `;
     }).join('');
 
-    const allChecked = folders.length > 0 && folders.every(f => f.enabled);
-    $('chk-all-folders').checked = allChecked;
+    $('chk-all-folders').checked = folders.length > 0 && folders.every(f => f.enabled);
 
     tbody.querySelectorAll('tr').forEach(tr => {
       const idx = parseInt(tr.dataset.idx, 10);
@@ -464,30 +522,25 @@
 
       tr.querySelector('.fld-enabled').addEventListener('change', e => {
         fld.enabled = e.target.checked;
+        updateGroupActionNote();
         scheduleGroupPreview();
       });
       tr.querySelector('.fld-local').addEventListener('input', e => {
         fld.local_path = e.target.value;
+        updateGroupActionNote();
         scheduleGroupPreview();
       });
       tr.querySelector('.fld-sub').addEventListener('input', e => {
         fld.remote_subpath = e.target.value;
         const t = joinRemote($('group-remote').value, $('group-basepath').value, fld.remote_subpath);
-        tr.querySelector('.target-preview').textContent = t || 'Chưa chọn remote';
+        tr.querySelector('.target-preview').textContent = t ? '→ ' + t : 'Chưa chọn kho đích';
         scheduleGroupPreview();
       });
       tr.querySelector('.btn-fld-pick').addEventListener('click', () => pickLocalFolderForRow(idx));
-      tr.querySelector('.btn-fld-browse').addEventListener('click', () => {
-        openLocalBrowser(fld.local_path || '', picked => {
-          fld.local_path = picked;
-          if (!fld.remote_subpath) suggestSubpathForFolder(fld, idx);
-          else { renderFolderRows(); scheduleGroupPreview(); }
-        });
-      });
-      tr.querySelector('.btn-fld-dry').addEventListener('click', () => runGroupAction(true, [fld.id]));
       tr.querySelector('.btn-fld-run').addEventListener('click', () => runGroupAction(false, [fld.id]));
       tr.querySelector('.btn-fld-del').addEventListener('click', () => {
         state.currentGroup.folders.splice(idx, 1);
+        updateGroupActionNote();
         renderFolderRows();
         scheduleGroupPreview();
       });
@@ -509,36 +562,27 @@
       const parts = fld.local_path.replace(/\\/g, '/').replace(/\/+$/, '').split('/');
       fld.remote_subpath = parts[parts.length - 1] || 'Folder';
     }
+    updateGroupActionNote();
     renderFolderRows();
     scheduleGroupPreview();
   }
 
   async function pickLocalFolderForRow(idx) {
     const fld = state.currentGroup.folders[idx];
+    const apply = async picked => {
+      fld.local_path = picked;
+      if (!fld.remote_subpath) await suggestSubpathForFolder(fld, idx);
+      else { updateGroupActionNote(); renderFolderRows(); scheduleGroupPreview(); }
+    };
     try {
       const res = await api('POST', '/api/system/pick-folder', {
         title: 'Chọn thư mục local cần đồng bộ',
         initial_dir: fld.local_path || ''
       });
-      if (res.path) {
-        fld.local_path = res.path;
-        if (!fld.remote_subpath) {
-          await suggestSubpathForFolder(fld, idx);
-        } else {
-          renderFolderRows();
-          scheduleGroupPreview();
-        }
-      }
+      if (res.path) await apply(res.path);
     } catch (e) {
-      if (e.status === 501) {
-        openLocalBrowser(fld.local_path || '', async picked => {
-          fld.local_path = picked;
-          if (!fld.remote_subpath) await suggestSubpathForFolder(fld, idx);
-          else { renderFolderRows(); scheduleGroupPreview(); }
-        });
-      } else {
-        toast(e.message, 'error');
-      }
+      if (e.status === 501) openLocalBrowser(fld.local_path || '', apply);
+      else toast(e.message, 'error');
     }
   }
 
@@ -560,6 +604,7 @@
         enabled: true,
         note: ''
       });
+      updateGroupActionNote();
       renderFolderRows();
       scheduleGroupPreview();
     };
@@ -568,11 +613,8 @@
       const res = await api('POST', '/api/system/pick-folder', { title: 'Thêm thư mục local vào bộ đồng bộ' });
       if (res.path) await addWithPath(res.path);
     } catch (e) {
-      if (e.status === 501) {
-        openLocalBrowser('', addWithPath);
-      } else {
-        toast(e.message, 'error');
-      }
+      if (e.status === 501) openLocalBrowser('', addWithPath);
+      else toast(e.message, 'error');
     }
   }
 
@@ -586,9 +628,11 @@
     const g = collectGroupFromForm();
     const banner = $('group-collision-banner');
     const pre = $('group-cmd-preview');
+    const sumEl = $('group-cmd-summary');
     if (!g.folders || g.folders.length === 0) {
       banner.style.display = 'none';
-      pre.textContent = 'Thêm ít nhất 1 thư mục local để xem trước lệnh...';
+      pre.textContent = 'Thêm ít nhất 1 thư mục để xem lệnh...';
+      sumEl.textContent = 'Bấm để xem hoặc copy câu lệnh';
       state.groupPreviewText = '';
       state.groupPreviewValid = false;
       return;
@@ -599,6 +643,7 @@
         banner.textContent = res.error || 'Cấu hình chưa hợp lệ';
         banner.style.display = 'block';
         pre.textContent = '# ' + (res.error || 'Chưa thể tạo lệnh');
+        sumEl.textContent = 'Có cảnh báo trùng lặp';
         state.groupPreviewText = '';
         state.groupPreviewValid = false;
         return;
@@ -608,17 +653,20 @@
       state.groupPreviewText = lines.join('\n');
       state.groupPreviewValid = true;
       pre.textContent = state.groupPreviewText;
+      sumEl.textContent = `${res.commands.length} lệnh sẵn sàng`;
     } catch (e) {
       pre.textContent = '# ' + e.message;
     }
   }
 
-  async function saveCurrentGroup() {
+  async function saveCurrentGroup(silent = false) {
     const g = collectGroupFromForm();
     if (!g.name) {
-      toast('Vui lòng nhập Tên bộ đồng bộ trước khi lưu.', 'error');
-      $('group-name').focus();
-      return;
+      if (!silent) {
+        toast('Vui lòng nhập tên bộ đồng bộ trước khi lưu.', 'error');
+        $('group-name').focus();
+      }
+      return null;
     }
     try {
       const res = await api('POST', '/api/groups', g);
@@ -628,9 +676,11 @@
       updateBadges();
       renderGroupSelect();
       renderFolderRows();
-      toast(`Đã lưu bộ "${res.group.name}" vào rclone-easy.json`, 'success');
+      if (!silent) toast(`Đã lưu bộ "${res.group.name}" vào rclone-easy.json`, 'success');
+      return res.group;
     } catch (e) {
-      toast(e.message, 'error');
+      if (!silent) toast(e.message, 'error');
+      return null;
     }
   }
 
@@ -655,7 +705,12 @@
   }
 
   async function runGroupAction(dryRun, onlyFolderIDs = null) {
-    const g = collectGroupFromForm();
+    let g = collectGroupFromForm();
+    // Tự động lưu nếu đây là bộ đã lưu để tránh bị lệch "(0 thư mục)" với bản ghi JSON.
+    if (g.id && g.name) {
+      const saved = await saveCurrentGroup(true);
+      if (saved) g = saved;
+    }
     const doRun = async () => {
       try {
         const res = await api('POST', '/api/groups/run', {
@@ -666,7 +721,11 @@
         if (res.run_state) {
           state.runState = res.run_state;
           state.lastSseAt = Date.now();
-          renderConsoleState();
+          state.pendingLogs = [];
+          renderConsoleHeader();
+          renderBatchChips();
+          renderProgressOnly();
+          flushLogsDOM(res.run_state.logs || []);
           startElapsedClock();
         }
         toast(dryRun ? 'Đang chạy thử (Dry-run)...' : 'Đã bắt đầu đồng bộ!', 'info');
@@ -678,9 +737,9 @@
     if (!dryRun && state.data.settings.confirm_dangerous !== false && ['sync', 'bisync'].includes(g.mode)) {
       const count = onlyFolderIDs ? onlyFolderIDs.length : g.folders.filter(f => f.enabled).length;
       const msg = g.mode === 'sync'
-        ? `Chế độ <b>sync</b> sẽ làm cho <b>${count} thư mục</b> trên đích <code>${esc(g.remote)}</code> giống hệt máy tính.${g.backup_deleted ? ' Các file cũ/bị xóa sẽ được chuyển an toàn vào <code>_Archive</code>.' : ' <b>Lưu ý:</b> Bạn đang tắt lưu trữ <code>_Archive</code>, file thừa ở đích sẽ bị xóa!'}`
+        ? `Chế độ <b>sync</b> sẽ làm cho <b>${count} thư mục</b> trên kho <code>${esc(g.remote)}</code> giống hệt máy tính.${g.backup_deleted ? ' Các file cũ/bị xóa sẽ được chuyển an toàn vào <code>_Archive</code>.' : ' <b>Lưu ý:</b> Bạn đang tắt <code>_Archive</code>, file thừa ở đích sẽ bị xóa!'}`
         : `Chế độ <b>bisync</b> sẽ đồng bộ 2 chiều cho <b>${count} thư mục</b>.`;
-      openConfirm('Xác nhận đồng bộ dữ liệu thật', `<p>${msg}</p><p class="muted">Mẹo: Nếu mới thiết lập lần đầu, hãy dùng nút <b>Chạy thử (Dry-run)</b> trước.</p>`, doRun);
+      openConfirm('Xác nhận đồng bộ dữ liệu thật', `<p>${msg}</p><p class="muted">Mẹo: Lần đầu nên chạy nút <b>Chạy thử (Dry-run)</b> trước.</p>`, doRun);
       return;
     }
     await doRun();
@@ -778,10 +837,14 @@
         if (res.run_state) {
           state.runState = res.run_state;
           state.lastSseAt = Date.now();
-          renderConsoleState();
+          state.pendingLogs = [];
+          renderConsoleHeader();
+          renderBatchChips();
+          renderProgressOnly();
+          flushLogsDOM(res.run_state.logs || []);
           startElapsedClock();
         }
-        toast(dryRun ? 'Đang chạy thử tác vụ đơn...' : 'Đã bắt đầu chạy tác vụ!', 'info');
+        toast(dryRun ? 'Đang chạy thử lệnh đơn...' : 'Đã bắt đầu chạy!', 'info');
       } catch (e) {
         toast(e.message, 'error');
       }
@@ -800,7 +863,7 @@
   function saveCurrentAsPreset() {
     const cfg = collectSingleConfig();
     openConfirm(
-      'Lưu làm mẫu tác vụ đơn',
+      'Lưu làm mẫu lệnh đơn',
       `<div class="field"><label for="modal-preset-name">Tên mẫu</label><input id="modal-preset-name" type="text" placeholder="Ví dụ: Kiểm tra dung lượng Drive mã hóa"></div>`,
       async () => {
         const name = $('modal-preset-name').value.trim();
@@ -827,7 +890,7 @@
       .sort((a, b) => (!!b.pinned - !!a.pinned) || a.name.localeCompare(b.name, 'vi'));
 
     if (items.length === 0) {
-      box.innerHTML = '<div class="empty-inline">Chưa có mẫu tác vụ đơn nào.</div>';
+      box.innerHTML = '<div class="empty-inline">Chưa có mẫu lệnh đơn nào.</div>';
       return;
     }
     box.innerHTML = items.map(p => `
@@ -842,8 +905,8 @@
             </div>
           </div>
           <div class="btn-row">
-            <button class="btn btn-secondary btn-sm" data-pre-load="${esc(p.id)}" type="button">Nạp form</button>
-            <button class="btn btn-secondary btn-sm" data-pre-dry="${esc(p.id)}" type="button">Chạy thử</button>
+            <button class="btn btn-secondary btn-sm" data-pre-load="${esc(p.id)}" type="button">Nạp lại</button>
+            <button class="btn btn-secondary btn-sm" data-pre-dry="${esc(p.id)}" type="button">Thử</button>
             <button class="btn btn-primary btn-sm" data-pre-run="${esc(p.id)}" type="button">Chạy</button>
             <button class="btn btn-ghost btn-sm danger-text" data-pre-del="${esc(p.id)}" type="button">Xóa</button>
           </div>
@@ -898,15 +961,15 @@
 
     box.innerHTML = list.map(h => {
       const isGrp = h.kind === 'group';
-      const title = isGrp ? (h.group_name || 'Đồng bộ nhóm thư mục') : (h.preset_name || h.config?.action || 'Tác vụ đơn');
+      const title = isGrp ? (h.group_name || 'Đồng bộ nhóm thư mục') : (h.preset_name || h.config?.action || 'Lệnh đơn');
       const failedIds = isGrp ? (h.items || []).filter(it => it.status === 'failed' || it.status === 'cancelled').map(it => it.folder_id) : [];
 
       const itemsHtml = isGrp && (h.items || []).length > 0
         ? `<div class="hist-items">${h.items.map(it => `
             <div class="hist-item-row">
-              <span><strong>${esc(it.local_path)}</strong> &rarr; <code>${esc(it.remote_target)}</code></span>
+              <span><strong>${esc(it.local_path)}</strong> → <code>${esc(it.remote_target)}</code></span>
               <span class="btn-row">
-                ${it.error_summary ? `<span class="danger-text" style="max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" title="${esc(it.error_summary)}">${esc(it.error_summary)}</span>` : ''}
+                ${it.error_summary ? `<span class="danger-text" style="max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" title="${esc(it.error_summary)}">${esc(it.error_summary)}</span>` : ''}
                 <span class="pill pill-${esc(it.status)}">${esc(statusLabel(it.status))}</span>
               </span>
             </div>
@@ -921,21 +984,20 @@
               <div class="entry-meta">
                 <span class="pill pill-${esc(h.status)}">${esc(statusLabel(h.status))}</span>
                 ${h.dry_run ? '<span class="pill pill-running">Dry-run</span>' : ''}
-                <span class="pill pill-muted">${isGrp ? `Nhóm (${h.success_count}/${h.total_count})` : 'Đơn lẻ'}</span>
+                <span class="pill pill-muted">${isGrp ? `Nhóm (${h.success_count}/${h.total_count})` : 'Lệnh đơn'}</span>
                 <span>${esc(formatTime(h.started_at))}</span>
                 <span>${esc(formatDuration(h.duration_ms))}</span>
               </div>
             </div>
             <div class="btn-row">
               ${failedIds.length > 0 && h.group_snapshot ? `<button class="btn btn-accent-soft btn-sm" data-his-retry-failed="${esc(h.id)}" type="button">Chạy lại ${failedIds.length} lỗi</button>` : ''}
-              <button class="btn btn-secondary btn-sm" data-his-load="${esc(h.id)}" type="button">Nạp form</button>
+              <button class="btn btn-secondary btn-sm" data-his-load="${esc(h.id)}" type="button">Nạp lại</button>
               <button class="btn btn-secondary btn-sm" data-his-rerun="${esc(h.id)}" type="button">Chạy lại</button>
               <button class="btn btn-secondary btn-sm" data-his-log="${esc(h.id)}" type="button">Xem log</button>
               <button class="btn btn-ghost btn-sm danger-text" data-his-del="${esc(h.id)}" type="button">Xóa</button>
             </div>
           </div>
           ${h.error_summary ? `<div class="muted danger-text mt-xs">${esc(h.error_summary)}</div>` : ''}
-          <div class="entry-cmd">${esc(h.command_preview)}</div>
           ${itemsHtml}
         </div>
       `;
@@ -959,7 +1021,15 @@
       if (!h) return;
       if (h.kind === 'group' && h.group_snapshot) {
         api('POST', '/api/groups/run', { group: h.group_snapshot, dry_run: h.dry_run })
-          .then(() => toast('Đã chạy lại bộ đồng bộ', 'info'))
+          .then(res => {
+            if (res.run_state) {
+              state.runState = res.run_state;
+              state.lastSseAt = Date.now();
+              renderConsoleHeader(); renderBatchChips(); renderProgressOnly(); flushLogsDOM(res.run_state.logs || []);
+              startElapsedClock();
+            }
+            toast('Đã chạy lại bộ đồng bộ', 'info');
+          })
           .catch(e => toast(e.message, 'error'));
       } else if (h.config) {
         runSingle(h.dry_run, h.config, h.preset_id || '', h.preset_name || '');
@@ -971,14 +1041,23 @@
       if (!h || !h.group_snapshot) return;
       const failedIds = (h.items || []).filter(it => it.status === 'failed' || it.status === 'cancelled').map(it => it.folder_id);
       api('POST', '/api/groups/run', { group: h.group_snapshot, only_folder_ids: failedIds, dry_run: h.dry_run })
-        .then(() => toast(`Đang chạy lại ${failedIds.length} thư mục lỗi`, 'info'))
+        .then(res => {
+          if (res.run_state) {
+            state.runState = res.run_state;
+            state.lastSseAt = Date.now();
+            renderConsoleHeader(); renderBatchChips(); renderProgressOnly(); flushLogsDOM(res.run_state.logs || []);
+            startElapsedClock();
+          }
+          toast(`Đang chạy lại ${failedIds.length} thư mục lỗi`, 'info');
+        })
         .catch(e => toast(e.message, 'error'));
     }));
 
     box.querySelectorAll('[data-his-log]').forEach(b => b.addEventListener('click', () => {
       const h = state.data.history.find(x => x.id === b.dataset.hisLog);
       if (!h) return;
-      state.lastLogModalText = h.log_tail || '(Chưa có log)';
+      const cmdBlock = h.command_preview ? `$ ${h.command_preview}\n\n` : '';
+      state.lastLogModalText = cmdBlock + (h.log_tail || '(Chưa có log)');
       $('log-modal-title').textContent = `Log — ${h.group_name || h.preset_name || h.id}`;
       $('log-modal-content').textContent = state.lastLogModalText;
       $('modal-log').style.display = 'flex';
@@ -1023,10 +1102,44 @@
       state.rclone = res.rclone;
       applyTheme(st.theme);
       updateRclonePill();
-      await loadRemotes(true);
+      await loadRemotes(true, true);
       toast('Đã lưu cài đặt vào rclone-easy.json', 'success');
     } catch (e) {
       toast(e.message, 'error');
+    }
+  }
+
+  // ---------------- 1-Click Connect Google Drive Modal ----------------
+  function openGDriveModal() {
+    $('gdrive-connecting-note').style.display = 'none';
+    $('btn-submit-gdrive').disabled = false;
+    $('modal-gdrive').style.display = 'flex';
+    setTimeout(() => $('gdrive-name-input')?.focus(), 50);
+  }
+
+  async function submitConnectGDrive() {
+    const name = $('gdrive-name-input').value.trim() || 'gdrive';
+    const btn = $('btn-submit-gdrive');
+    btn.disabled = true;
+    $('gdrive-connecting-note').style.display = 'block';
+    const ctrl = new AbortController();
+    state.gdriveAbort = ctrl;
+    try {
+      const res = await api('POST', '/api/remotes/connect-gdrive', { name }, { signal: ctrl.signal });
+      if (res.rclone) { state.rclone = res.rclone; updateRclonePill(); }
+      state.remotes = res.remotes || [];
+      renderRemoteSelects();
+      renderSettingsRemotes();
+      updateSetupBanner();
+      updateRemoteBadge();
+      $('modal-gdrive').style.display = 'none';
+      toast(`Đã kết nối Google Drive (${res.created_name})!`, 'success');
+    } catch (e) {
+      if (e.name !== 'AbortError') toast(e.message, 'error');
+    } finally {
+      state.gdriveAbort = null;
+      btn.disabled = false;
+      $('gdrive-connecting-note').style.display = 'none';
     }
   }
 
@@ -1059,16 +1172,19 @@
     btn.disabled = true;
     try {
       const res = await api('POST', '/api/remotes/create-crypt', payload);
+      if (res.rclone) { state.rclone = res.rclone; updateRclonePill(); }
       state.remotes = res.remotes || [];
       state.currentGroup.remote = res.created_name;
       renderRemoteSelects();
       $('group-remote').value = res.created_name;
+      updateSetupBanner();
       updateRemoteBadge();
+      updateGroupActionNote();
       renderSettingsRemotes();
       renderFolderRows();
       scheduleGroupPreview();
       $('modal-crypt').style.display = 'none';
-      toast(`Đã tạo và chọn remote mã hóa ${res.created_name}`, 'success');
+      toast(`Đã tạo và chọn kho mã hóa ${res.created_name}`, 'success');
     } catch (e) {
       toast(e.message, 'error');
     } finally {
@@ -1079,10 +1195,12 @@
     }
   }
 
-  // ---------------- Folder Browser Modal (Local + Cloud) ----------------
+  // ---------------- Folder Browser Modal (Local + Cloud with mkdir) ----------------
   function openLocalBrowser(initialDir, onPick) {
     state.browserCtx = { kind: 'local', current: '', parent: '', onPick };
     $('browser-title').textContent = 'Chọn thư mục trên máy tính';
+    $('browser-notice').style.display = 'none';
+    $('browser-mkdir-row').style.display = 'none';
     $('modal-browser').style.display = 'flex';
     loadBrowserDir(initialDir || '');
   }
@@ -1094,13 +1212,39 @@
     }
     state.browserCtx = { kind: 'remote', remote, current: initialPath || '', onPick };
     $('browser-title').textContent = `Duyệt thư mục trên ${remote}`;
+    $('browser-new-folder').value = '';
+    $('browser-mkdir-row').style.display = 'flex';
     $('modal-browser').style.display = 'flex';
     loadBrowserDir(initialPath || '');
+  }
+
+  function renderBrowserRemoteResult(res) {
+    const ctx = state.browserCtx;
+    const listEl = $('browser-list');
+    const noticeEl = $('browser-notice');
+    ctx.current = res.path || '';
+    $('browser-current-path').value = `${ctx.remote}${ctx.current}`;
+    if (res.notice) {
+      noticeEl.textContent = res.notice;
+      noticeEl.style.display = 'block';
+    } else {
+      noticeEl.style.display = 'none';
+    }
+    if (!res.dirs || res.dirs.length === 0) {
+      listEl.innerHTML = '<div class="muted" style="padding:14px">Chưa có thư mục con. Bạn có thể tạo mới ở ô bên dưới hoặc bấm <b>Chọn thư mục này</b>.</div>';
+      return;
+    }
+    listEl.innerHTML = res.dirs.map(d => {
+      const next = ctx.current ? `${ctx.current}/${d}` : d;
+      return `<button class="browser-row" type="button" data-path="${esc(next)}">☁ ${esc(d)}</button>`;
+    }).join('');
+    listEl.querySelectorAll('.browser-row').forEach(b => b.addEventListener('click', () => loadBrowserDir(b.dataset.path)));
   }
 
   async function loadBrowserDir(target) {
     const ctx = state.browserCtx;
     const listEl = $('browser-list');
+    $('browser-notice').style.display = 'none';
     listEl.innerHTML = '<div class="muted" style="padding:14px">Đang tải...</div>';
     try {
       if (ctx.kind === 'local') {
@@ -1113,25 +1257,39 @@
           return;
         }
         listEl.innerHTML = res.entries.map(e => `
-          <button class="browser-row" type="button" data-path="${esc(e.path)}">📁 ${esc(e.name)}</button>
+          <button class="browser-row" type="button" data-path="${esc(e.path)}">▸ ${esc(e.name)}</button>
         `).join('');
         listEl.querySelectorAll('.browser-row').forEach(b => b.addEventListener('click', () => loadBrowserDir(b.dataset.path)));
       } else {
         const res = await api('GET', `/api/remotes/lsdirs?remote=${encodeURIComponent(ctx.remote)}&path=${encodeURIComponent(target)}`);
-        ctx.current = res.path || '';
-        $('browser-current-path').value = `${ctx.remote}${ctx.current}`;
-        if (!res.dirs || res.dirs.length === 0) {
-          listEl.innerHTML = '<div class="muted" style="padding:14px">Chưa có thư mục con trên remote.</div>';
-          return;
-        }
-        listEl.innerHTML = res.dirs.map(d => {
-          const next = ctx.current ? `${ctx.current}/${d}` : d;
-          return `<button class="browser-row" type="button" data-path="${esc(next)}">☁️ ${esc(d)}</button>`;
-        }).join('');
-        listEl.querySelectorAll('.browser-row').forEach(b => b.addEventListener('click', () => loadBrowserDir(b.dataset.path)));
+        renderBrowserRemoteResult(res);
       }
     } catch (e) {
       listEl.innerHTML = `<div class="danger-text" style="padding:14px">${esc(e.message)}</div>`;
+    }
+  }
+
+  async function createFolderInRemoteBrowser() {
+    const ctx = state.browserCtx;
+    if (!ctx || ctx.kind !== 'remote') return;
+    const name = $('browser-new-folder').value.trim().replace(/^\/+|\/+$/g, '');
+    if (!name) {
+      toast('Nhập tên thư mục cần tạo trước.', 'error');
+      $('browser-new-folder').focus();
+      return;
+    }
+    const targetPath = ctx.current ? `${ctx.current}/${name}` : name;
+    const btn = $('btn-browser-mkdir');
+    btn.disabled = true;
+    try {
+      const res = await api('POST', '/api/remotes/mkdir', { remote: ctx.remote, path: targetPath });
+      $('browser-new-folder').value = '';
+      renderBrowserRemoteResult(res);
+      toast(`Đã tạo thư mục ${targetPath}`, 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -1145,39 +1303,8 @@
     $('modal-confirm').style.display = 'flex';
   }
 
-  // ---------------- Live Console & SSE ----------------
-  async function finalizeRunUI(status, durationMs, showToast) {
-    const finalStatus = status || state.runState.status || state.runState.lastStatus || 'success';
-    clearInterval(state.elapsedTimer);
-    state.elapsedTimer = null;
-    state.runState.running = false;
-    state.runState.status = finalStatus;
-    state.runState.lastStatus = finalStatus;
-    if (durationMs !== undefined && durationMs !== null) {
-      state.runState.duration_ms = durationMs;
-      $('run-elapsed').textContent = formatDuration(durationMs);
-    }
-    renderConsoleState();
-    renderFolderRows();
-    if (showToast) {
-      toast(`Hoàn tất: ${statusLabel(finalStatus)}`, finalStatus === 'success' ? 'success' : 'error');
-    }
-    try {
-      const boot = await api('GET', '/api/bootstrap');
-      state.data = boot.data;
-      if (boot.run_state && !boot.run_state.running && (!state.runState.running)) {
-        state.runState.status = boot.run_state.status || finalStatus;
-        state.runState.duration_ms = boot.run_state.duration_ms ?? state.runState.duration_ms;
-        renderConsoleState();
-      }
-      updateBadges();
-      renderGroupSelect();
-      renderHistory();
-      renderPresets();
-    } catch {}
-  }
-
-  function renderConsoleState() {
+  // ---------------- Anti-freeze Console & SSE ----------------
+  function renderConsoleHeader() {
     const rs = state.runState;
     const drawer = $('console-drawer');
     if (!rs || (!rs.running && (!rs.logs || rs.logs.length === 0))) {
@@ -1200,8 +1327,13 @@
     $('run-title').textContent = rs.title || 'Tác vụ rclone';
     $('btn-stop-run').style.display = rs.running ? 'inline-flex' : 'none';
     $('btn-close-console').style.display = rs.running ? 'none' : 'inline-flex';
+    $('run-log-viewport').style.display = state.logBodyOpen ? 'block' : 'none';
+    $('btn-toggle-log-body').textContent = state.logBodyOpen ? 'Ẩn log' : 'Hiện log';
+  }
 
-    if (rs.kind === 'group' && rs.total_items > 0) {
+  function renderBatchChips() {
+    const rs = state.runState;
+    if (rs && rs.kind === 'group' && rs.total_items > 0) {
       const done = (rs.items || []).filter(i => ['success', 'failed', 'skipped', 'cancelled'].includes(i.status)).length;
       $('run-batch-counter').textContent = `Tiến độ nhóm: ${done}/${rs.total_items} thư mục`;
       $('run-batch-chips').innerHTML = (rs.items || []).map(it => `
@@ -1211,22 +1343,102 @@
       $('run-batch-counter').textContent = '';
       $('run-batch-chips').innerHTML = '';
     }
+  }
 
-    if (rs.progress) {
+  function renderProgressOnly() {
+    const rs = state.runState;
+    if (rs && rs.progress) {
       const p = rs.progress;
       $('run-progress-text').textContent = `${p.transferred || ''} · ${p.speed || ''}${p.eta ? ' · ETA ' + p.eta : ''}`;
       $('run-progress-fill').style.width = p.has_percent ? `${Math.min(100, Math.max(0, p.percent))}%` : (rs.running ? '40%' : '100%');
-    } else if (!rs.running) {
+    } else if (rs && !rs.running) {
       $('run-progress-text').textContent = 'Hoàn tất';
       $('run-progress-fill').style.width = '100%';
     } else {
       $('run-progress-text').textContent = 'Đang quét file...';
       $('run-progress-fill').style.width = '10%';
     }
+  }
 
+  function flushLogsDOM(lines) {
     const logEl = $('run-log-viewport');
-    logEl.textContent = (rs.logs || []).join('\n');
-    logEl.scrollTop = logEl.scrollHeight;
+    const slice = lines.length > MAX_DOM_LOG_LINES ? lines.slice(-MAX_DOM_LOG_LINES) : lines;
+    logEl.textContent = slice.join('\n');
+    if (state.logBodyOpen) {
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+
+  function scheduleLogFlush() {
+    if (state.logFlushTimer) return;
+    state.logFlushTimer = setTimeout(() => {
+      state.logFlushTimer = null;
+      if (state.logFlushRAF) return;
+      state.logFlushRAF = requestAnimationFrame(() => {
+        state.logFlushRAF = null;
+        if (state.pendingLogs.length === 0) return;
+        if (!state.runState.logs) state.runState.logs = [];
+        state.runState.logs.push(...state.pendingLogs);
+        state.pendingLogs.length = 0;
+        if (state.runState.logs.length > MAX_DOM_LOG_LINES) {
+          state.runState.logs = state.runState.logs.slice(-MAX_DOM_LOG_LINES);
+        }
+        if (state.logBodyOpen) {
+          flushLogsDOM(state.runState.logs);
+        }
+      });
+    }, 150);
+  }
+
+  function enqueueLogs(lines) {
+    if (!lines || lines.length === 0) return;
+    state.pendingLogs.push(...lines);
+    if (state.pendingLogs.length > MAX_DOM_LOG_LINES * 2) {
+      state.pendingLogs = state.pendingLogs.slice(-MAX_DOM_LOG_LINES);
+    }
+    scheduleLogFlush();
+  }
+
+  async function finalizeRunUI(status, durationMs, showToast) {
+    const finalStatus = status || state.runState.status || state.runState.lastStatus || 'success';
+    clearInterval(state.elapsedTimer);
+    state.elapsedTimer = null;
+    if (state.pendingLogs.length > 0) {
+      if (!state.runState.logs) state.runState.logs = [];
+      state.runState.logs.push(...state.pendingLogs);
+      state.pendingLogs.length = 0;
+      if (state.runState.logs.length > MAX_DOM_LOG_LINES) {
+        state.runState.logs = state.runState.logs.slice(-MAX_DOM_LOG_LINES);
+      }
+    }
+    state.runState.running = false;
+    state.runState.status = finalStatus;
+    state.runState.lastStatus = finalStatus;
+    if (durationMs !== undefined && durationMs !== null) {
+      state.runState.duration_ms = durationMs;
+      $('run-elapsed').textContent = formatDuration(durationMs);
+    }
+    renderConsoleHeader();
+    renderBatchChips();
+    renderProgressOnly();
+    flushLogsDOM(state.runState.logs || []);
+    renderFolderRows();
+    if (showToast) {
+      toast(`Hoàn tất: ${statusLabel(finalStatus)}`, finalStatus === 'success' ? 'success' : 'error');
+    }
+    try {
+      const boot = await api('GET', '/api/bootstrap');
+      state.data = boot.data;
+      if (boot.run_state && !boot.run_state.running && !state.runState.running) {
+        state.runState.status = boot.run_state.status || finalStatus;
+        state.runState.duration_ms = boot.run_state.duration_ms ?? state.runState.duration_ms;
+        renderConsoleHeader();
+      }
+      updateBadges();
+      renderGroupSelect();
+      renderHistory();
+      renderPresets();
+    } catch {}
   }
 
   function startElapsedClock() {
@@ -1242,7 +1454,7 @@
         const ms = Date.now() - new Date(state.runState.started_at).getTime();
         $('run-elapsed').textContent = formatDuration(ms);
       }
-      if (!polling && Date.now() - (state.lastSseAt || 0) > 2000) {
+      if (!polling && Date.now() - (state.lastSseAt || 0) > 2500) {
         polling = true;
         try {
           const boot = await api('GET', '/api/bootstrap');
@@ -1270,16 +1482,23 @@
         finalizeRunUI(state.runState.status || 'success', state.runState.duration_ms || 0, true);
         return;
       }
-      renderConsoleState();
+      renderConsoleHeader();
+      renderBatchChips();
+      renderProgressOnly();
+      flushLogsDOM(state.runState.logs || []);
       if (state.runState.running) startElapsedClock();
     });
 
     es.addEventListener('job_start', e => {
       state.lastSseAt = Date.now();
+      state.pendingLogs = [];
       state.runState = JSON.parse(e.data);
       state.runState.lastStatus = 'running';
       state.runState.status = 'running';
-      renderConsoleState();
+      renderConsoleHeader();
+      renderBatchChips();
+      renderProgressOnly();
+      flushLogsDOM(state.runState.logs || []);
       renderFolderRows();
       startElapsedClock();
     });
@@ -1291,7 +1510,8 @@
         state.runState.items[payload.index] = payload.item;
       }
       state.runState.progress = null;
-      renderConsoleState();
+      renderBatchChips();
+      renderProgressOnly();
       renderFolderRows();
     });
 
@@ -1301,23 +1521,26 @@
       if (state.runState.items && state.runState.items[payload.index]) {
         state.runState.items[payload.index] = payload.item;
       }
-      renderConsoleState();
+      renderBatchChips();
       renderFolderRows();
     });
 
     es.addEventListener('job_progress', e => {
       state.lastSseAt = Date.now();
       state.runState.progress = JSON.parse(e.data);
-      renderConsoleState();
+      renderProgressOnly();
     });
 
     es.addEventListener('job_log', e => {
       state.lastSseAt = Date.now();
       const { line } = JSON.parse(e.data);
-      if (!state.runState.logs) state.runState.logs = [];
-      state.runState.logs.push(line);
-      if (state.runState.logs.length > 1000) state.runState.logs.shift();
-      renderConsoleState();
+      if (line) enqueueLogs([line]);
+    });
+
+    es.addEventListener('job_logs', e => {
+      state.lastSseAt = Date.now();
+      const { lines } = JSON.parse(e.data);
+      if (Array.isArray(lines) && lines.length > 0) enqueueLogs(lines);
     });
 
     es.addEventListener('job_end', e => {
@@ -1335,7 +1558,11 @@
 
     document.querySelectorAll('[data-close]').forEach(btn => {
       btn.addEventListener('click', () => {
-        $(btn.dataset.close).style.display = 'none';
+        const id = btn.dataset.close;
+        if (id === 'modal-gdrive' && state.gdriveAbort) {
+          state.gdriveAbort.abort();
+        }
+        $(id).style.display = 'none';
       });
     });
 
@@ -1347,76 +1574,85 @@
       }).catch(() => window.close());
     });
 
+    // Tự động dò lại rclone & remote khi người dùng quay lại cửa sổ (khỏi phải tắt mở lại app!).
+    window.addEventListener('focus', () => {
+      if (state.runState?.running) return;
+      const now = Date.now();
+      if (now - state.lastFocusRefreshAt < 3000) return;
+      state.lastFocusRefreshAt = now;
+      loadRemotes(true, true);
+    });
+
+    // Banner setup shortcuts
+    $('btn-banner-connect-gdrive').addEventListener('click', openGDriveModal);
+    $('btn-banner-create-crypt').addEventListener('click', openCryptWizard);
+    $('btn-warn-create-crypt').addEventListener('click', openCryptWizard);
+
     // Group events
     $('group-select').addEventListener('change', e => {
       const id = e.target.value;
-      if (!id) {
-        loadGroupIntoForm(createBlankGroup());
-        return;
-      }
+      if (!id) { loadGroupIntoForm(createBlankGroup()); return; }
       const g = (state.data.sync_groups || []).find(x => x.id === id);
       if (g) loadGroupIntoForm(g);
     });
     $('btn-new-group').addEventListener('click', () => loadGroupIntoForm(createBlankGroup()));
-    $('btn-save-group').addEventListener('click', saveCurrentGroup);
+    $('btn-save-group').addEventListener('click', () => saveCurrentGroup(false));
     $('btn-delete-group').addEventListener('click', deleteCurrentGroup);
 
     $('group-remote').addEventListener('change', () => {
       state.currentGroup.remote = $('group-remote').value;
       updateRemoteBadge();
+      updateGroupActionNote();
       renderFolderRows();
       scheduleGroupPreview();
     });
     $('group-basepath').addEventListener('input', () => {
       state.currentGroup.base_path = $('group-basepath').value;
+      updateGroupActionNote();
       renderFolderRows();
       scheduleGroupPreview();
     });
-    $('btn-refresh-remotes').addEventListener('click', () => loadRemotes(false));
-    $('btn-open-crypt-wizard').addEventListener('click', openCryptWizard);
+    $('btn-refresh-remotes').addEventListener('click', () => loadRemotes(false, true));
     $('btn-browse-group-remote').addEventListener('click', () => {
       openRemoteBrowser($('group-remote').value, $('group-basepath').value, picked => {
         $('group-basepath').value = picked;
         state.currentGroup.base_path = picked;
+        updateGroupActionNote();
         renderFolderRows();
         scheduleGroupPreview();
       });
     });
 
-    document.querySelectorAll('#group-mode-grid .mode-card').forEach(card => {
-      card.addEventListener('click', () => {
-        document.querySelectorAll('#group-mode-grid .mode-card').forEach(c => c.classList.remove('active'));
-        card.classList.add('active');
-        state.currentGroup.mode = card.dataset.mode;
+    document.querySelectorAll('#group-mode-grid .mode-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        document.querySelectorAll('#group-mode-grid .mode-pill').forEach(c => c.classList.remove('active'));
+        pill.classList.add('active');
+        state.currentGroup.mode = pill.dataset.mode;
+        $('group-mode-hint').textContent = MODE_HINTS[pill.dataset.mode] || '';
+        updateAdvSummaryChips();
+        updateGroupActionNote();
         scheduleGroupPreview();
       });
     });
 
     $('btn-add-folder-pick').addEventListener('click', addLocalFolder);
-    $('btn-add-folder-empty').addEventListener('click', () => {
-      state.currentGroup.folders.push({ id: genTempId(), local_path: '', remote_subpath: '', enabled: true, note: '' });
-      renderFolderRows();
-      scheduleGroupPreview();
-    });
     $('chk-all-folders').addEventListener('change', e => {
       for (const f of state.currentGroup.folders) f.enabled = e.target.checked;
+      updateGroupActionNote();
       renderFolderRows();
       scheduleGroupPreview();
     });
 
-    $('btn-toggle-group-adv').addEventListener('click', () => {
-      const p = $('group-adv-panel');
-      const open = p.style.display === 'none';
-      p.style.display = open ? 'block' : 'none';
-      $('btn-toggle-group-adv').textContent = open ? 'Ẩn nâng cao' : 'Hiện nâng cao';
-    });
+    $('btn-toggle-group-adv').addEventListener('click', () => toggleAccordion('btn-toggle-group-adv', 'group-adv-panel', 'caret-group-adv'));
+    $('btn-toggle-group-cmd').addEventListener('click', () => toggleAccordion('btn-toggle-group-cmd', 'group-cmd-panel', 'caret-group-cmd'));
+    $('btn-toggle-sng-adv').addEventListener('click', () => toggleAccordion('btn-toggle-sng-adv', 'sng-adv-panel', 'caret-sng-adv'));
 
     ['grp-guard-empty', 'grp-backup-deleted', 'grp-fast-list', 'grp-update-only',
       'grp-skip-existing', 'grp-checksum', 'grp-stop-on-error', 'grp-resync',
       'grp-transfers', 'grp-checkers', 'grp-bwlimit', 'grp-excludes', 'grp-includes', 'grp-extra'
     ].forEach(id => {
-      $(id).addEventListener('input', scheduleGroupPreview);
-      $(id).addEventListener('change', scheduleGroupPreview);
+      $(id).addEventListener('input', () => { updateAdvSummaryChips(); scheduleGroupPreview(); });
+      $(id).addEventListener('change', () => { updateAdvSummaryChips(); scheduleGroupPreview(); });
     });
 
     document.querySelectorAll('.chip-row .chip').forEach(chip => {
@@ -1432,7 +1668,7 @@
     });
 
     $('btn-copy-group-cmd').addEventListener('click', () => {
-      if (state.groupPreviewText) copyText(state.groupPreviewText, 'Đã sao chép toàn bộ lệnh rclone');
+      if (state.groupPreviewText) copyText(state.groupPreviewText, 'Đã sao chép lệnh rclone');
     });
     $('btn-group-dryrun').addEventListener('click', () => runGroupAction(true));
     $('btn-group-run').addEventListener('click', () => runGroupAction(false));
@@ -1455,50 +1691,34 @@
     });
 
     $('btn-sng-swap').addEventListener('click', () => {
-      const sType = state.singleSrcType;
-      const dType = state.singleDstType;
-      const sLoc = $('sng-src-local').value;
-      const sRem = $('sng-src-remote').value;
-      const sRp = $('sng-src-rpath').value;
-      const dLoc = $('sng-dst-local').value;
-      const dRem = $('sng-dst-remote').value;
-      const dRp = $('sng-dst-rpath').value;
-
-      setEpType('src', dType);
-      setEpType('dst', sType);
-      $('sng-src-local').value = dLoc;
-      $('sng-src-remote').value = dRem;
-      $('sng-src-rpath').value = dRp;
-      $('sng-dst-local').value = sLoc;
-      $('sng-dst-remote').value = sRem;
-      $('sng-dst-rpath').value = sRp;
+      const sType = state.singleSrcType, dType = state.singleDstType;
+      const sLoc = $('sng-src-local').value, sRem = $('sng-src-remote').value, sRp = $('sng-src-rpath').value;
+      const dLoc = $('sng-dst-local').value, dRem = $('sng-dst-remote').value, dRp = $('sng-dst-rpath').value;
+      setEpType('src', dType); setEpType('dst', sType);
+      $('sng-src-local').value = dLoc; $('sng-src-remote').value = dRem; $('sng-src-rpath').value = dRp;
+      $('sng-dst-local').value = sLoc; $('sng-dst-remote').value = sRem; $('sng-dst-rpath').value = sRp;
       scheduleSinglePreview();
     });
 
-    const wirePickOrBrowse = (pickBtnId, browseBtnId, inputId, isRemote, remoteSelId) => {
-      if (pickBtnId) {
-        $(pickBtnId).addEventListener('click', async () => {
-          try {
-            const res = await api('POST', '/api/system/pick-folder', { initial_dir: $(inputId).value });
-            if (res.path) { $(inputId).value = res.path; scheduleSinglePreview(); }
-          } catch (e) {
-            if (e.status === 501) openLocalBrowser($(inputId).value, p => { $(inputId).value = p; scheduleSinglePreview(); });
-            else toast(e.message, 'error');
-          }
-        });
-      }
-      $(browseBtnId).addEventListener('click', () => {
-        if (isRemote) {
-          openRemoteBrowser($(remoteSelId).value, $(inputId).value, p => { $(inputId).value = p; scheduleSinglePreview(); });
-        } else {
-          openLocalBrowser($(inputId).value, p => { $(inputId).value = p; scheduleSinglePreview(); });
+    const wirePick = (btnId, inputId) => {
+      $(btnId).addEventListener('click', async () => {
+        try {
+          const res = await api('POST', '/api/system/pick-folder', { initial_dir: $(inputId).value });
+          if (res.path) { $(inputId).value = res.path; scheduleSinglePreview(); }
+        } catch (e) {
+          if (e.status === 501) openLocalBrowser($(inputId).value, p => { $(inputId).value = p; scheduleSinglePreview(); });
+          else toast(e.message, 'error');
         }
       });
     };
-    wirePickOrBrowse('btn-sng-src-pick', 'btn-sng-src-browse', 'sng-src-local', false);
-    wirePickOrBrowse('btn-sng-dst-pick', 'btn-sng-dst-browse', 'sng-dst-local', false);
-    wirePickOrBrowse(null, 'btn-sng-src-rbrowse', 'sng-src-rpath', true, 'sng-src-remote');
-    wirePickOrBrowse(null, 'btn-sng-dst-rbrowse', 'sng-dst-rpath', true, 'sng-dst-remote');
+    wirePick('btn-sng-src-pick', 'sng-src-local');
+    wirePick('btn-sng-dst-pick', 'sng-dst-local');
+    $('btn-sng-src-rbrowse').addEventListener('click', () => {
+      openRemoteBrowser($('sng-src-remote').value, $('sng-src-rpath').value, p => { $('sng-src-rpath').value = p; scheduleSinglePreview(); });
+    });
+    $('btn-sng-dst-rbrowse').addEventListener('click', () => {
+      openRemoteBrowser($('sng-dst-remote').value, $('sng-dst-rpath').value, p => { $('sng-dst-rpath').value = p; scheduleSinglePreview(); });
+    });
 
     $('btn-copy-sng-cmd').addEventListener('click', () => {
       if (state.singlePreviewText) copyText(state.singlePreviewText);
@@ -1523,11 +1743,17 @@
       }, true);
     });
 
-    // Settings events
-    $('btn-settings-refresh-remotes').addEventListener('click', () => loadRemotes(false));
+    // Settings & Setup events
+    $('btn-settings-refresh-remotes').addEventListener('click', () => loadRemotes(false, true));
+    $('btn-connect-gdrive').addEventListener('click', openGDriveModal);
+    $('btn-submit-gdrive').addEventListener('click', submitConnectGDrive);
+    $('btn-crypt-connect-gdrive').addEventListener('click', () => {
+      $('modal-crypt').style.display = 'none';
+      openGDriveModal();
+    });
+    $('btn-crypt-refresh-remotes').addEventListener('click', () => loadRemotes(false, true));
     $('btn-settings-create-crypt').addEventListener('click', openCryptWizard);
     $('btn-open-rclone-config').addEventListener('click', () => api('POST', '/api/system/rclone-config').catch(e => toast(e.message, 'error')));
-    $('btn-crypt-open-config').addEventListener('click', () => api('POST', '/api/system/rclone-config').catch(e => toast(e.message, 'error')));
     $('btn-submit-crypt').addEventListener('click', submitCryptWizard);
     $('btn-pick-rclone').addEventListener('click', async () => {
       try {
@@ -1551,6 +1777,10 @@
         loadBrowserDir(parts.join('/'));
       }
     });
+    $('btn-browser-mkdir').addEventListener('click', createFolderInRemoteBrowser);
+    $('browser-new-folder').addEventListener('keydown', e => {
+      if (e.key === 'Enter') createFolderInRemoteBrowser();
+    });
     $('btn-browser-select').addEventListener('click', () => {
       const ctx = state.browserCtx;
       if (!ctx) return;
@@ -1571,6 +1801,11 @@
     });
 
     // Console & log modal
+    $('btn-toggle-log-body').addEventListener('click', () => {
+      state.logBodyOpen = !state.logBodyOpen;
+      renderConsoleHeader();
+      if (state.logBodyOpen) flushLogsDOM(state.runState.logs || []);
+    });
     $('btn-stop-run').addEventListener('click', () => api('POST', '/api/stop').catch(e => toast(e.message, 'error')));
     $('btn-close-console').addEventListener('click', () => { $('console-drawer').style.display = 'none'; });
     $('btn-copy-log').addEventListener('click', () => copyText((state.runState.logs || []).join('\n'), 'Đã copy log'));
@@ -1590,7 +1825,7 @@
       applyTheme(state.data.settings.theme);
       updateRclonePill();
       updateBadges();
-      await loadRemotes(true);
+      await loadRemotes(true, true);
 
       const groups = state.data.sync_groups || [];
       if (groups.length > 0) {
@@ -1600,7 +1835,10 @@
         loadGroupIntoForm(createBlankGroup());
       }
 
-      renderConsoleState();
+      renderConsoleHeader();
+      renderBatchChips();
+      renderProgressOnly();
+      flushLogsDOM(state.runState.logs || []);
       connectSSE();
     } catch (e) {
       toast('Không thể khởi tạo ứng dụng: ' + e.message, 'error');

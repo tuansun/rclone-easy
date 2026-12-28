@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.2 (2026-12-28)
+
+Bản cập nhật lớn dựa trên phản hồi thực tế khi chạy `v0.1` trên Windows 11 (`rclone v1.76.1`, Edge `--app`).
+
+### Sửa lỗi & Cải thiện độ ổn định
+- **Không cần tắt mở lại app sau khi kết nối Google Drive / cài rclone:**
+  - Bổ sung quét thư mục `WinGet\Packages\Rclone.Rclone*` trong `DiscoverRclone`.
+  - Tự động làm mới danh sách remote & trạng thái `rclone` khi quay lại cửa sổ ứng dụng (`window.focus`) và thêm nút `↻` ngay cạnh dropdown remote trong modal tạo kho mã hóa.
+  - Thêm nút **Kết nối Google Drive (1-click)** gọi `rclone config create <name> drive` để mở thẳng OAuth Google trên trình duyệt (bỏ qua 12 câu hỏi CLI).
+- **Sửa lỗi "Duyệt Cloud":**
+  - Nâng timeout lên 35s, dùng `rclone lsf --dirs-only --format p --max-depth 1`, tách riêng `stdout`/`stderr`, tự dự phòng `rclone lsd` khi cần.
+  - Kho mã hóa trống hoặc thư mục gốc chưa tạo trên Google Drive không còn báo lỗi đỏ — app tự quay về thư mục gốc kèm thông báo nhẹ nhàng.
+  - Khi tạo remote `crypt` mới, tự động `mkdir` thư mục gốc mã hóa (best-effort) và bổ sung ô **`+ Tạo thư mục`** ngay trong hộp thoại **Duyệt Cloud**.
+- **Chống treo Edge ("Wait or Close") khi đồng bộ nhiều file:**
+  - Backend gom nhóm dòng log (`job_logs`) mỗi **120ms** hoặc **25 dòng**, tiết lưu tiến độ (`job_progress`) tối đa **4 lần/giây**, giới hạn bộ nhớ live log còn **300 dòng**.
+  - Frontend tách riêng cập nhật thanh tiến độ (chỉ chạm 2 DOM node), dùng `setTimeout(150ms)` + `requestAnimationFrame` để flush log, giữ tối đa **250 dòng** trong DOM và cho phép bật/tắt **Ẩn/Hiện log**.
+- **Tự lưu bộ đồng bộ khi bấm Chạy:** khắc phục tình trạng bộ đã lưu hiển thị `(0)` lệch với danh sách thư mục đang mở trên màn hình.
+
+### Tinh gọn giao diện ("Easy" hơn)
+- Bỏ nút trùng lặp **`Duyệt`** cạnh **`Chọn`** trên các ô thư mục máy tính và bỏ nút `+ Thêm dòng trống` thừa (chỉ giữ **`+ Thêm thư mục`** và **`Chọn`**).
+- Chuyển 4 thẻ chế độ lớn thành thanh pill 4 nút gọn nhẹ kèm 1 dòng mô tả.
+- Thu gọn mặc định phần **Tùy chọn an toàn & Nâng cao** (vẫn hiện các chip bảo vệ đang bật) và **Xem lệnh rclone** để màn hình chính thoáng và dễ nhìn hơn.
+- Đưa bộ lọc **Lịch sử** (ô tìm kiếm + dropdown trạng thái) về 1 hàng ngang gọn gàng, ẩn khối lệnh CLI dài khỏi thẻ lịch sử (giữ đầy đủ trong hộp thoại **Xem log**).
+- Sắp xếp lại thứ tự menu bên trái: **Đồng bộ** → **Lịch sử** → **Lệnh đơn** → **Cài đặt & Remote**.
+
 ## v0.1 (2026-12-27)
 
 Phiên bản đầu tiên của **Rclone Easy** — ứng dụng portable đơn file cho Windows 11 giúp đồng bộ nhiều thư mục local vào cùng 1 thư mục mã hóa (`crypt`) trên Google Drive bằng `rclone`.

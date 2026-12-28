@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	maxLiveLogLines = 1000
+	maxLiveLogLines = 300
 	maxScanToken    = 256 * 1024
 )
 
@@ -32,6 +32,14 @@ const (
 type Event struct {
 	Type string `json:"type"`
 	Data any    `json:"data"`
+}
+
+// RemoteDirResult chứa kết quả duyệt thư mục Cloud (kèm thông báo nhẹ khi thư mục chưa tồn tại/kho trống).
+type RemoteDirResult struct {
+	Remote string   `json:"remote"`
+	Path   string   `json:"path"`
+	Dirs   []string `json:"dirs"`
+	Notice string   `json:"notice,omitempty"`
 }
 
 // CreateCryptRequest là yêu cầu tạo mới một remote mã hóa (crypt) trên Google Drive.
@@ -69,6 +77,13 @@ func DiscoverRclone(configuredPath, appDir string) (resolvedPath string, version
 	if runtime.GOOS == "windows" {
 		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
 			candidates = append(candidates, filepath.Join(localApp, "Microsoft", "WinGet", "Links", "rclone.exe"))
+			// WinGet thường giải nén vào Packages\Rclone.Rclone*\rclone-v...\rclone.exe mà chưa kịp nạp vào PATH của tiến trình đang mở.
+			if matches, err := filepath.Glob(filepath.Join(localApp, "Microsoft", "WinGet", "Packages", "Rclone.Rclone*", "*", "rclone.exe")); err == nil {
+				candidates = append(candidates, matches...)
+			}
+			if matches, err := filepath.Glob(filepath.Join(localApp, "Microsoft", "WinGet", "Packages", "Rclone.Rclone*", "rclone.exe")); err == nil {
+				candidates = append(candidates, matches...)
+			}
 		}
 		if home := os.Getenv("USERPROFILE"); home != "" {
 			candidates = append(candidates, filepath.Join(home, "scoop", "shims", "rclone.exe"))
@@ -190,33 +205,9 @@ func parseRemotesPlain(raw string) []model.RemoteInfo {
 	return remotes
 }
 
-// ListRemoteDirs liệt kê thư mục con trên remote để người dùng duyệt trực quan.
-func ListRemoteDirs(ctx context.Context, rclonePath, remote, subpath string) ([]string, error) {
-	if strings.TrimSpace(rclonePath) == "" {
-		return nil, errors.New("chưa tìm thấy rclone")
-	}
-	target, err := FormatEndpoint(model.Endpoint{Type: "remote", Remote: remote, Path: subpath})
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, rclonePath, "lsf", "--dirs-only", "--format", "p", target)
-	platform.ConfigureHiddenCmd(cmd)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return nil, fmt.Errorf("không thể duyệt thư mục trên %s: %s", target, msg)
-	}
-
+func parseLsfDirs(raw string) []string {
 	dirs := []string{}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(raw, "\n") {
 		d := strings.TrimSpace(line)
 		d = strings.TrimSuffix(d, "/")
 		if d != "" {
@@ -226,7 +217,196 @@ func ListRemoteDirs(ctx context.Context, rclonePath, remote, subpath string) ([]
 	sort.Slice(dirs, func(i, j int) bool {
 		return strings.ToLower(dirs[i]) < strings.ToLower(dirs[j])
 	})
-	return dirs, nil
+	return dirs
+}
+
+func parseLsdDirs(raw string) []string {
+	dirs := []string{}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 5 {
+			// Định dạng `rclone lsd`: <size> <date> <time> <count> <name...>
+			idx := strings.Index(line, fields[3])
+			if idx >= 0 {
+				name := strings.TrimSpace(line[idx+len(fields[3]):])
+				if name != "" {
+					dirs = append(dirs, name)
+				}
+			}
+		}
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		return strings.ToLower(dirs[i]) < strings.ToLower(dirs[j])
+	})
+	return dirs
+}
+
+func isRemoteDirNotFound(err error, stderr string) bool {
+	lower := strings.ToLower(stderr)
+	if strings.Contains(lower, "directory not found") ||
+		strings.Contains(lower, "object not found") ||
+		strings.Contains(lower, "doesn't exist") ||
+		strings.Contains(lower, "not found") {
+		return true
+	}
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 3
+}
+
+func friendlyRemoteBrowseError(target, stderr string, err error) error {
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		msg = err.Error()
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "invalid_grant") || strings.Contains(lower, "token has been expired") || strings.Contains(lower, "empty token") {
+		return fmt.Errorf("phiên đăng nhập Google Drive đã hết hạn hoặc chưa hợp lệ. Hãy vào Cài đặt & Remote để kết nối lại (%s)", msg)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("hết thời gian chờ khi kết nối tới %s (35s). Vui lòng kiểm tra mạng hoặc thử lại", target)
+	}
+	return fmt.Errorf("không thể duyệt thư mục trên %s: %s", target, msg)
+}
+
+// ListRemoteDirs liệt kê thư mục con trên remote, xử lý nhẹ nhàng kho trống / thư mục chưa tạo / cảnh báo crypt.
+func ListRemoteDirs(ctx context.Context, rclonePath, remote, subpath string) (RemoteDirResult, error) {
+	if strings.TrimSpace(rclonePath) == "" {
+		return RemoteDirResult{}, errors.New("chưa tìm thấy rclone")
+	}
+	normRemote := NormalizeRemoteName(remote)
+	normPath := JoinRemotePath(subpath)
+	target, err := FormatEndpoint(model.Endpoint{Type: "remote", Remote: normRemote, Path: normPath})
+	if err != nil {
+		return RemoteDirResult{}, err
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(callCtx, rclonePath, "lsf", "--dirs-only", "--format", "p", "--max-depth", "1", target)
+	platform.ConfigureHiddenCmd(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	dirs := parseLsfDirs(stdout.String())
+	errText := strings.TrimSpace(stderr.String())
+
+	if runErr == nil {
+		res := RemoteDirResult{Remote: normRemote, Path: normPath, Dirs: dirs}
+		if len(dirs) == 0 && normPath == "" {
+			res.Notice = "Kho trên Cloud hiện đang trống. Bạn có thể tạo thư mục mới hoặc chọn dùng ngay thư mục gốc."
+		}
+		return res, nil
+	}
+
+	// Nếu có kết quả từng phần (vd: có file lạ chưa mã hóa gây cảnh báo stderr trên remote crypt) vẫn trả về danh sách hợp lệ.
+	if len(dirs) > 0 {
+		return RemoteDirResult{
+			Remote: normRemote,
+			Path:   normPath,
+			Dirs:   dirs,
+			Notice: "Một số mục trên Cloud trả cảnh báo khi quét (vẫn hiển thị các thư mục đọc được).",
+		}, nil
+	}
+
+	if isRemoteDirNotFound(runErr, errText) {
+		if normPath != "" {
+			rootRes, rootErr := ListRemoteDirs(ctx, rclonePath, normRemote, "")
+			if rootErr == nil {
+				rootRes.Notice = fmt.Sprintf("Thư mục %q chưa có trên Cloud (sẽ tự tạo khi đồng bộ). Đang hiển thị thư mục gốc.", normPath)
+				return rootRes, nil
+			}
+		}
+		return RemoteDirResult{
+			Remote: normRemote,
+			Path:   "",
+			Dirs:   []string{},
+			Notice: "Kho mã hóa trên Cloud hiện đang trống. Bạn có thể tạo thư mục mới hoặc chọn dùng ngay thư mục gốc.",
+		}, nil
+	}
+
+	// Dự phòng bằng `rclone lsd` nếu `lsf` không tương thích cờ.
+	if strings.Contains(strings.ToLower(errText), "unknown flag") || strings.Contains(strings.ToLower(errText), "unknown command") {
+		lsdCtx, lsdCancel := context.WithTimeout(ctx, 25*time.Second)
+		defer lsdCancel()
+		cmd2 := exec.CommandContext(lsdCtx, rclonePath, "lsd", target)
+		platform.ConfigureHiddenCmd(cmd2)
+		var out2, err2 bytes.Buffer
+		cmd2.Stdout = &out2
+		cmd2.Stderr = &err2
+		if e2 := cmd2.Run(); e2 == nil {
+			return RemoteDirResult{Remote: normRemote, Path: normPath, Dirs: parseLsdDirs(out2.String())}, nil
+		}
+	}
+
+	return RemoteDirResult{}, friendlyRemoteBrowseError(target, errText, runErr)
+}
+
+// ConnectGoogleDrive chạy `rclone config create <name> drive` để mở thẳng OAuth Google trên trình duyệt (bỏ qua 12 câu hỏi CLI).
+func ConnectGoogleDrive(ctx context.Context, rclonePath, remoteName string) (string, error) {
+	if strings.TrimSpace(rclonePath) == "" {
+		return "", errors.New("chưa tìm thấy rclone trên máy")
+	}
+	name := strings.TrimSuffix(strings.TrimSpace(remoteName), ":")
+	if name == "" {
+		name = "gdrive"
+	}
+	if !cryptNameRe.MatchString(name) {
+		return "", errors.New("tên remote Google Drive chỉ nên gồm chữ cái, số, gạch dưới (_), gạch ngang (-) hoặc dấu chấm (.)")
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(callCtx, rclonePath, "config", "create", name, "drive")
+	platform.ConfigureHiddenCmd(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			return "", errors.New("hết thời gian chờ đăng nhập Google Drive (3 phút). Vui lòng bấm kết nối lại và xác nhận trên trình duyệt")
+		}
+		if errors.Is(callCtx.Err(), context.Canceled) {
+			return "", errors.New("đã hủy kết nối Google Drive")
+		}
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("không thể kết nối Google Drive %q: %s", name, msg)
+	}
+	return NormalizeRemoteName(name), nil
+}
+
+// MakeRemoteDir tạo mới thư mục con trên remote (dùng trong hộp thoại Duyệt Cloud).
+func MakeRemoteDir(ctx context.Context, rclonePath, remote, subpath string) error {
+	if strings.TrimSpace(rclonePath) == "" {
+		return errors.New("chưa tìm thấy rclone")
+	}
+	cleanSub, err := normalizeSubpath(subpath)
+	if err != nil || cleanSub == "" {
+		return errors.New("vui lòng nhập tên thư mục hợp lệ trên Cloud")
+	}
+	target, err := FormatEndpoint(model.Endpoint{Type: "remote", Remote: remote, Path: cleanSub})
+	if err != nil {
+		return err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(callCtx, rclonePath, "mkdir", target)
+	platform.ConfigureHiddenCmd(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("không thể tạo thư mục %s: %s", target, msg)
+	}
+	return nil
 }
 
 // CreateCryptRemote gọi `rclone config create <name> crypt ...` để tạo remote mã hóa trên Google Drive.
@@ -277,9 +457,9 @@ func CreateCryptRemote(ctx context.Context, rclonePath string, req CreateCryptRe
 		args = append(args, "password2="+req.Salt)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, rclonePath, args...)
+	cmd := exec.CommandContext(callCtx, rclonePath, args...)
 	platform.ConfigureHiddenCmd(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -295,6 +475,13 @@ func CreateCryptRemote(ctx context.Context, rclonePath string, req CreateCryptRe
 		}
 		return fmt.Errorf("không thể tạo remote mã hóa %q: %s", name, msg)
 	}
+
+	// Best-effort tạo sẵn thư mục gốc mã hóa trên Google Drive để nút Duyệt Cloud dùng được ngay.
+	mkCtx, mkCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer mkCancel()
+	mkCmd := exec.CommandContext(mkCtx, rclonePath, "mkdir", name+":")
+	platform.ConfigureHiddenCmd(mkCmd)
+	_ = mkCmd.Run()
 	return nil
 }
 
@@ -500,7 +687,45 @@ func (m *Manager) execRcloneStreaming(ctx context.Context, rclonePath string, ar
 
 	var logMu sync.Mutex
 	var logBuf bytes.Buffer
+	var batchLines []string
+	var lastProgAt time.Time
 	lastErrLine := ""
+
+	flushBatchLocked := func() {
+		if len(batchLines) == 0 {
+			return
+		}
+		out := make([]string, len(batchLines))
+		copy(out, batchLines)
+		batchLines = batchLines[:0]
+		m.mu.Lock()
+		for _, line := range out {
+			m.appendLogLocked(line)
+		}
+		m.broadcastLocked(Event{Type: "job_logs", Data: map[string]any{"lines": out}})
+		m.mu.Unlock()
+	}
+
+	flushStop := make(chan struct{})
+	flushDone := make(chan struct{})
+	go func() {
+		defer close(flushDone)
+		ticker := time.NewTicker(120 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-flushStop:
+				logMu.Lock()
+				flushBatchLocked()
+				logMu.Unlock()
+				return
+			case <-ticker.C:
+				logMu.Lock()
+				flushBatchLocked()
+				logMu.Unlock()
+			}
+		}
+	}()
 
 	readPipe := func(r io.Reader, isStderr bool) {
 		sc := bufio.NewScanner(r)
@@ -512,9 +737,20 @@ func (m *Manager) execRcloneStreaming(ctx context.Context, rclonePath string, ar
 				continue
 			}
 			if prog, ok := ParseProgressLine(rawLine); ok {
+				now := time.Now()
+				shouldEmit := false
+				logMu.Lock()
+				if lastProgAt.IsZero() || prog.Percent >= 100 || now.Sub(lastProgAt) >= 250*time.Millisecond {
+					lastProgAt = now
+					shouldEmit = true
+				}
+				logMu.Unlock()
+
 				m.mu.Lock()
 				m.state.Progress = &prog
-				m.broadcastLocked(Event{Type: "job_progress", Data: prog})
+				if shouldEmit {
+					m.broadcastLocked(Event{Type: "job_progress", Data: prog})
+				}
 				m.mu.Unlock()
 				continue
 			}
@@ -529,12 +765,11 @@ func (m *Manager) execRcloneStreaming(ctx context.Context, rclonePath string, ar
 			if isStderr || strings.Contains(lower, "error") || strings.Contains(lower, "failed") || strings.Contains(lower, "critical") {
 				lastErrLine = rawLine
 			}
+			batchLines = append(batchLines, display)
+			if len(batchLines) >= 25 {
+				flushBatchLocked()
+			}
 			logMu.Unlock()
-
-			m.mu.Lock()
-			m.appendLogLocked(display)
-			m.broadcastLocked(Event{Type: "job_log", Data: map[string]string{"line": display}})
-			m.mu.Unlock()
 		}
 	}
 
@@ -550,6 +785,9 @@ func (m *Manager) execRcloneStreaming(ctx context.Context, rclonePath string, ar
 	}()
 
 	wg.Wait()
+	close(flushStop)
+	<-flushDone
+
 	waitErr := cmd.Wait()
 	if waitErr != nil {
 		var exitErr *exec.ExitError

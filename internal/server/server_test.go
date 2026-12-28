@@ -21,13 +21,23 @@ func setupTestServer(t *testing.T) (*httptest.Server, *store.Store, string, stri
 	t.Helper()
 	dir := t.TempDir()
 	fakeScript := `#!/usr/bin/env bash
-case "$1" in
-  version) echo "rclone v1.68.2" ;;
+cmd="$1"
+shift || true
+case "$cmd" in
+  version) echo "rclone v1.76.1" ;;
   listremotes)
     echo "gdrive: drive"
     echo "gdrive-crypt: crypt"
     ;;
-  lsf) echo "PC_Backup/" ;;
+  lsf)
+    target="${@: -1}"
+    if [[ "$target" == *"Missing"* ]]; then
+      echo "ERROR : directory not found" >&2
+      exit 3
+    fi
+    echo "PC_Backup/"
+    ;;
+  mkdir) echo "ok" ;;
   config) echo "ok" ;;
   copy|sync|bisync)
     echo "10 MiB / 10 MiB, 100%, 10 MiB/s, ETA 0s"
@@ -98,15 +108,44 @@ func TestAPISecurityGroupCRUDPreviewAndRunSSE(t *testing.T) {
 		t.Fatalf("expected 403 without header, got %d", resp.StatusCode)
 	}
 
-	// 3. List remotes sorts crypt first.
-	resp = doReq(t, http.MethodGet, ts.URL+"/api/remotes", nil, false)
+	// 3. List remotes with ?refresh=1 returns rclone status and sorts crypt first.
+	resp = doReq(t, http.MethodGet, ts.URL+"/api/remotes?refresh=1", nil, false)
 	var remRes struct {
 		Remotes []model.RemoteInfo `json:"remotes"`
+		Rclone  RcloneStatus       `json:"rclone"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&remRes)
 	resp.Body.Close()
-	if len(remRes.Remotes) != 2 || !remRes.Remotes[0].IsCrypt {
-		t.Fatalf("unexpected remotes: %+v", remRes.Remotes)
+	if len(remRes.Remotes) != 2 || !remRes.Remotes[0].IsCrypt || !remRes.Rclone.Found {
+		t.Fatalf("unexpected remotes response: %+v", remRes)
+	}
+
+	// 3b. lsdirs returns RemoteDirResult with fallback notice on missing folder.
+	resp = doReq(t, http.MethodGet, ts.URL+"/api/remotes/lsdirs?remote=gdrive-crypt:&path=Missing", nil, false)
+	var dirRes rclone.RemoteDirResult
+	_ = json.NewDecoder(resp.Body).Decode(&dirRes)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(dirRes.Dirs) != 1 || dirRes.Notice == "" {
+		t.Fatalf("unexpected lsdirs fallback response: code=%d %+v", resp.StatusCode, dirRes)
+	}
+
+	// 3c. mkdir endpoint.
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/remotes/mkdir", map[string]string{
+		"remote": "gdrive-crypt:",
+		"path":   "PC_Backup/Docs",
+	}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("mkdir failed: %d", resp.StatusCode)
+	}
+
+	// 3d. connect-gdrive endpoint.
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/remotes/connect-gdrive", map[string]string{
+		"name": "mygdrive",
+	}, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("connect-gdrive failed: %d", resp.StatusCode)
 	}
 
 	// 4. Preview detects collision.
